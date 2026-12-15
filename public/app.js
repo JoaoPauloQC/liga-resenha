@@ -1,0 +1,1120 @@
+/* Liga Resenha — front-end (SPA sem framework) */
+const { POSITIONS, FORMATIONS } = window.LR;
+const $app = document.getElementById('app');
+const state = { me: null, myTeam: null, settings: {} };
+
+// ---------- helpers ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    method: opts.method || (opts.body ? 'POST' : 'GET'),
+    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    credentials: 'same-origin',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Algo deu errado.');
+  return data;
+}
+let toastTimer;
+function toast(msg, err = false) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.className = 'toast' + (err ? ' err' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 3500);
+}
+const coin = (n) => `<span class="coin ${n < 0 ? 'neg' : ''}">${esc(n)}</span>`;
+const ov = (n) => `<span class="ov ${n >= 96 ? 't96' : n === 95 ? 't95' : n === 94 ? 't94' : n === 93 ? 't93' : ''}">${esc(n)}</span>`;
+const pos = (p) => `<span class="pos ${esc(p)}">${esc(p)}</span>`;
+const shield = (t, size = '') => t && t.logo_v ? `<img class="crest ${size}" src="/api/teams/${t.id}/logo?v=${t.logo_v}" alt="${esc(t.name)}" loading="lazy">` : t ? `<span class="shield ${size}" style="background:linear-gradient(135deg, ${esc(t.color1)} 0 55%, ${esc(t.color2)} 55%)">${esc(t.emoji)}</span>` : `<span class="shield ${size}" style="background:#26365c">—</span>`;
+const teamChip = (t, size = 'sm') => t ? `<a class="team-chip" href="#/time/${t.id}">${shield(t, size)}<span>${esc(t.name)}</span></a>` : '<span class="muted">Sem clube</span>';
+const fmtDate = (s) => { if (!s) return ''; const d = new Date(s.replace(' ', 'T') + 'Z'); return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
+const STAGES = { liga: 'Fase de liga', playoff: 'Playoffs', quartas: 'Quartas de final', semi: 'Semifinal', final: 'Final' };
+const STATUS = {
+  aguardando_dono: ['Aguardando o dono', 'warn'], aguardando_admin: ['Aguardando admin', 'info'], concluida: ['Concluída', 'ok'],
+  recusada: ['Recusada', 'bad'], cancelada: ['Cancelada', ''], vetada: ['Vetada pelo admin', 'bad'],
+  pendente: ['Pendente', 'warn'], aprovada: ['Aprovada', 'ok'],
+};
+const statusTag = (s) => { const [l, c] = STATUS[s] || [s, '']; return `<span class="tag ${c}">${esc(l)}</span>`; };
+const REQ_LABEL = { criar_time: 'Criar time', assumir_time: 'Assumir time', novo_jogador: 'Novo(s) personagem(ns)', renovacao: 'Renovação (subir overall)', outro: 'Outro pedido' };
+
+function openModal(html) {
+  document.getElementById('modalBox').innerHTML = html;
+  document.getElementById('modal').classList.remove('hidden');
+}
+function closeModal() { document.getElementById('modal').classList.add('hidden'); }
+document.getElementById('modal').addEventListener('click', (e) => { if (e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+document.getElementById('menuBtn').addEventListener('click', () => document.getElementById('nav').classList.toggle('open'));
+
+function formData(form) {
+  const o = {};
+  new FormData(form).forEach((v, k) => { o[k] = v; });
+  form.querySelectorAll('input[type=checkbox][name]').forEach((c) => { if (!c.dataset.multi) o[c.name] = c.checked; });
+  return o;
+}
+// Submete um form com tratamento de erro padrão
+function onSubmit(form, fn) {
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('[type=submit]');
+    if (btn) btn.disabled = true;
+    try { await fn(formData(form)); } catch (err) { toast(err.message, true); } finally { if (btn) btn.disabled = false; }
+  });
+}
+async function act(fn, okMsg) {
+  try { await fn(); if (okMsg) toast(okMsg); await refreshMe(); route(); } catch (err) { toast(err.message, true); }
+}
+
+// ---------- sessão e navegação ----------
+async function refreshMe() {
+  const d = await api('/api/me');
+  state.me = d.user; state.myTeam = d.team && d.team.status === 'aprovado' ? d.team : null; state.pendingTeam = d.team && d.team.status === 'pendente' ? d.team : null;
+  state.pendingOffers = d.pendingOffers; state.pendingAdmin = d.pendingAdmin;
+  renderNav();
+}
+function renderNav() {
+  const cur = location.hash.split('/')[1] || '';
+  const link = (h, label, extra = '') => `<a href="#/${h}" class="${cur === h.split('/')[0] ? 'active' : ''}">${label}${extra}</a>`;
+  let html = link('', 'Início') + link('times', 'Times') + link('mercado', 'Mercado') + link('tabela', 'Tabela') + link('historia', 'História');
+  if (state.me) {
+    if (state.myTeam) html += link(`time/${state.myTeam.id}`, 'Meu time');
+    html += link('negociacoes', 'Negociações', state.pendingOffers ? `<span class="badge">${state.pendingOffers}</span>` : '');
+    if (state.me.is_admin) html += link('admin', 'Admin', state.pendingAdmin ? `<span class="badge">${state.pendingAdmin}</span>` : '');
+    html += link('conta', esc(state.me.display_name));
+  } else {
+    html += link('entrar', 'Entrar') + `<a class="cta" href="#/cadastro">Criar conta</a>`;
+  }
+  const nav = document.getElementById('nav');
+  nav.innerHTML = html; nav.classList.remove('open');
+}
+
+const routes = {};
+async function route() {
+  const [name, ...args] = location.hash.replace(/^#\/?/, '').split('/');
+  renderNav();
+  const view = routes[name || ''] || routes[''];
+  try { await view(...args); } catch (err) { $app.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+}
+window.addEventListener('hashchange', () => { window.scrollTo(0, 0); route(); });
+
+function needLogin() {
+  if (state.me) return false;
+  $app.innerHTML = `<div class="card auth"><h2>Entre para continuar</h2><p class="muted">Você precisa estar logado para isso.</p><a class="btn primary" href="#/entrar">Entrar</a> <a class="btn" href="#/cadastro">Criar conta</a></div>`;
+  return true;
+}
+
+// ---------- INÍCIO ----------
+routes[''] = async () => {
+  const d = await api('/api/overview');
+  state.settings = d.settings;
+  const s = d.settings;
+  const open = s.market_open === '1';
+  const deadline = s.market_deadline ? new Date(s.market_deadline + 'T23:59:59') : null;
+  const days = deadline ? Math.ceil((deadline - new Date()) / 86400000) : null;
+  document.getElementById('ticker').innerHTML = d.news.length ? `<span>${d.news.map((n) => `<i>⚽ ${esc(n.text)}</i>`).join('')}</span>` : '';
+
+  const me = state.myTeam;
+  $app.innerHTML = `
+  <section class="hero">
+    <div class="hero-emblem" role="img" aria-label="Escudo da ${esc(s.season)}"></div>
+    <div class="hero-body">
+    <div class="kicker">Liga Resenha · ${esc(s.season)}</div>
+    <h1>O mercado ${open ? '<em>está aberto</em>' : 'está fechado'}.</h1>
+    <p class="muted" style="max-width:640px;position:relative;z-index:1">Solicite personagens dos outros times, negocie em <b style="color:var(--gold)">Resenhais</b>, e o dono decide. Toda transferência passa pela homologação da administração.</p>
+    <div class="hero-stats">
+      <div class="stat"><b>${d.standings.length}</b><span>clubes</span></div>
+      <div class="stat"><b>${open && days != null && days >= 0 ? days : '—'}</b><span>${open ? 'dias de mercado' : 'mercado fechado'}</span></div>
+      <div class="stat"><b>${d.forSale}</b><span>jogadores à venda</span></div>
+      <div class="stat"><b>${s.season_start ? new Date(s.season_start + 'T12:00').toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) : '—'}</b><span>início da ${esc(s.season)}</span></div>
+    </div>
+    <div class="row" style="margin-top:18px;position:relative;z-index:1">
+      ${me ? `<a class="btn primary" href="#/time/${me.id}">Gerenciar ${esc(me.name)}</a> <span class="muted">Saldo:</span> ${coin(me.balance)}`
+        : state.me ? (state.pendingTeam ? `<span class="tag warn">Seu time ${esc(state.pendingTeam.name)} aguarda aprovação</span>` : `<a class="btn primary" href="#/times">Assumir ou criar meu time</a>`)
+        : `<a class="btn primary" href="#/cadastro">Criar conta</a> <a class="btn" href="#/entrar">Entrar</a>`}
+      <a class="btn" href="#/mercado">Ir ao mercado</a>
+    </div>
+    </div>
+  </section>
+
+  <div class="grid g2">
+    <div class="stack">
+      <div class="card">
+        <div class="card-head"><h2>Classificação</h2><a class="btn sm ghost" href="#/tabela">Tabela completa →</a></div>
+        ${standingsTable(d.standings, true)}
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Jogos</h2></div>
+        ${d.recent.length ? `<div class="round-title">Últimos resultados</div>${d.recent.map(matchRow).join('')}` : ''}
+        ${d.upcoming.length ? `<div class="round-title">Próximos</div>${d.upcoming.map(matchRow).join('')}` : ''}
+        ${!d.recent.length && !d.upcoming.length ? `<div class="empty">A tabela da ${esc(s.season)} ainda não foi divulgada.</div>` : ''}
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <div class="card-head"><h2>Notícias</h2></div>
+        <ul class="feed">${d.news.map((n) => `<li><span class="k ${esc(n.kind)}"></span><div>${esc(n.text)}<br><time>${fmtDate(n.created_at)}</time></div></li>`).join('') || '<li class="muted">Nada por aqui ainda.</li>'}</ul>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Últimas transferências</h2><a class="btn sm ghost" href="#/mercado/feed">Ver todas →</a></div>
+        ${d.transfers.length ? d.transfers.map(transferLine).join('') : '<div class="empty">Nenhuma transferência concluída ainda.</div>'}
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Cofre dos clubes</h2></div>
+        <table>${d.balances.map((t) => `<tr><td>${teamChip(t)}</td><td class="num" style="text-align:right">${coin(t.balance)}</td></tr>`).join('')}</table>
+      </div>
+    </div>
+  </div>`;
+};
+
+function standingsTable(rows, compact = false) {
+  if (!rows.length) return '<div class="empty">Sem times.</div>';
+  const n = rows.length;
+  const zone = (i) => (n >= 10 ? (i < 6 ? 'zone-g6' : i < 10 ? 'zone-po' : 'zone-z4') : '');
+  return `<div class="table-wrap"><table>
+    <thead><tr><th></th><th>Clube</th><th class="num">P</th><th class="num">J</th><th class="num">V</th><th class="num">E</th><th class="num">D</th>${compact ? '' : '<th class="num">GP</th><th class="num">GC</th>'}<th class="num">SG</th>${compact ? '' : '<th>Últimos</th>'}</tr></thead>
+    <tbody>${rows.map((r, i) => `<tr class="${zone(i)}"><td class="pos-cell">${i + 1}</td><td>${teamChip(r)}</td><td class="num"><b>${r.pts}</b></td><td class="num">${r.j}</td><td class="num">${r.v}</td><td class="num">${r.e}</td><td class="num">${r.d}</td>${compact ? '' : `<td class="num">${r.gp}</td><td class="num">${r.gc}</td>`}<td class="num">${r.sg > 0 ? '+' : ''}${r.sg}</td>${compact ? '' : `<td><span class="form-dots">${r.form.map((f) => `<i class="f-${f}">${f}</i>`).join('')}</span></td>`}</tr>`).join('')}</tbody>
+  </table></div>
+  ${n >= 10 ? '<div class="legend"><span><i style="background:var(--green)"></i>G6 — classificados</span><span><i style="background:var(--yellow)"></i>7º ao 10º — playoffs</span><span><i style="background:var(--red)"></i>Z4 — desclassificados</span></div>' : ''}`;
+}
+
+function matchRow(m) {
+  const played = m.played;
+  return `<div class="match">
+    <div class="home">${teamChip(m.home)}</div>
+    ${m.live ? `<a class="score pending live-tag" href="#/jogo/${m.id}">🔴 AO VIVO</a>` : m.has_sim && played ? `<a class="score" href="#/jogo/${m.id}" title="Assistir">${m.home_goals} – ${m.away_goals}</a>` : `<div class="score ${played ? '' : 'pending'}">${played ? `${m.home_goals} – ${m.away_goals}` : (m.stage === 'liga' && m.round ? `R${m.round}` : esc(STAGES[m.stage]))}</div>`}
+    <div>${teamChip(m.away)}</div>
+    ${m.headline || m.events ? `<div class="events">${m.headline ? `<b style="color:var(--text)">${esc(m.headline)}</b>\n` : ''}${esc(m.events || '')}</div>` : ''}
+  </div>`;
+}
+
+function transferLine(t) {
+  const extras = [];
+  if (t.amount) extras.push(coin(t.amount));
+  if (t.offer_players?.length) extras.push(t.offer_players.map((p) => esc(p.name)).join(', '));
+  return `<div class="offer" style="padding:10px 12px">
+    <div class="swap"><b>${esc(t.player?.name)}</b> ${t.player ? ov(t.player.overall) : ''}
+      <span class="spacer"></span>${t.seller ? teamChip(t.seller) : '<span class="muted">Livre</span>'} <span class="arrow">→</span> ${teamChip(t.buyer)}</div>
+    ${extras.length ? `<div class="small muted" style="margin-top:4px">Valor: ${extras.join(' + ')}</div>` : ''}
+  </div>`;
+}
+
+// ---------- AUTENTICAÇÃO ----------
+routes.entrar = async () => {
+  $app.innerHTML = `<div class="card auth"><h2>Entrar</h2>
+    <form id="f"><div class="field"><label>Usuário</label><input name="username" autocomplete="username" required></div>
+    <div class="field"><label>Senha</label><input name="password" type="password" autocomplete="current-password" required></div>
+    <button class="btn primary" type="submit">Entrar</button> <a class="btn ghost" href="#/cadastro">Não tenho conta</a></form></div>`;
+  onSubmit(document.getElementById('f'), async (d) => {
+    await api('/api/login', { body: d });
+    await refreshMe(); location.hash = '#/';
+  });
+};
+routes.cadastro = async () => {
+  $app.innerHTML = `<div class="card auth"><h2>Criar conta</h2>
+    <p class="muted small">Depois de criar a conta você pode assumir um dos times da liga (o admin aprova) ou criar um time novo.</p>
+    <form id="f"><div class="field"><label>Seu nome (como a galera te chama)</label><input name="display_name" required maxlength="40"></div>
+    <div class="field"><label>Usuário</label><input name="username" autocomplete="username" required></div>
+    <div class="field"><label>Senha (mín. 6)</label><input name="password" type="password" autocomplete="new-password" required></div>
+    <button class="btn primary" type="submit">Criar conta</button></form></div>`;
+  onSubmit(document.getElementById('f'), async (d) => {
+    await api('/api/register', { body: d });
+    await refreshMe(); toast('Conta criada! Agora escolha seu time.'); location.hash = '#/times';
+  });
+};
+routes.conta = async () => {
+  if (needLogin()) return;
+  $app.innerHTML = `<div class="card auth"><h2>Minha conta</h2>
+    <p>${esc(state.me.display_name)} <span class="muted">@${esc(state.me.username)}</span> ${state.me.is_admin ? '<span class="tag info">admin</span>' : ''}</p>
+    <form id="f"><h3>Trocar senha</h3>
+    <div class="field"><label>Senha atual</label><input name="current" type="password" required></div>
+    <div class="field"><label>Nova senha</label><input name="password" type="password" required></div>
+    <button class="btn primary" type="submit">Salvar</button></form>
+    <hr style="border-color:var(--line);margin:20px 0"><button class="btn danger" id="out">Sair</button></div>`;
+  onSubmit(document.getElementById('f'), async (d) => { await api('/api/me/password', { body: d }); toast('Senha alterada!'); });
+  document.getElementById('out').onclick = async () => { await api('/api/logout', { method: 'POST' }); await refreshMe(); location.hash = '#/'; };
+};
+
+// ---------- TIMES ----------
+routes.times = async () => {
+  const teams = await api('/api/teams');
+  const canClaim = state.me && !state.myTeam && !state.pendingTeam;
+  $app.innerHTML = `
+    <div class="card-head"><h1>Clubes</h1>${canClaim ? '<a class="btn primary" href="#/criar-time">+ Criar time novo</a>' : ''}</div>
+    ${canClaim ? '<div class="notice" style="margin-bottom:16px">Você ainda não tem time. Se você já é presidente de um clube abaixo, clique em <b>Assumir</b> — o admin confirma. Se é novato, crie um time novo.</div>' : ''}
+    ${state.pendingTeam ? `<div class="notice warn" style="margin-bottom:16px">Seu time <b>${esc(state.pendingTeam.name)}</b> está aguardando aprovação do admin.</div>` : ''}
+    <div class="cards">${teams.map((t) => `
+      <div class="card team-card">
+        <div class="stripe" style="background:linear-gradient(90deg, ${esc(t.color1)}, ${esc(t.color2)})"></div>
+        <a href="#/time/${t.id}" style="text-decoration:none" class="row">${shield(t, '')}<div style="min-width:0"><h3>${esc(t.name)}</h3>
+          <div class="small muted">Pres. ${esc(t.owner_name || t.president || '—')}${t.owner_id ? '' : ' · <i>sem conta</i>'}</div></div></a>
+        <div class="trophies">${t.titles.map((e) => `<span class="tag sale">🏆 ${esc(e)}</span>`).join('')}${t.finals.map((e) => `<span class="tag">🥈 ${esc(e)}</span>`).join('')}</div>
+        <div class="row small" style="margin-top:12px"><span>${t.n_players} jogadores</span>${t.avg_overall ? `<span class="muted">· média ${t.avg_overall}</span>` : ''}<span class="spacer"></span>${coin(t.balance)}</div>
+        ${canClaim && !t.owner_id ? `<button class="btn sm" style="margin-top:12px;width:100%" data-claim="${t.id}" data-name="${esc(t.name)}">Assumir este time</button>` : ''}
+      </div>`).join('')}</div>`;
+  $app.querySelectorAll('[data-claim]').forEach((b) => b.onclick = () => {
+    openModal(`<h2>Assumir ${esc(b.dataset.name)}</h2><p class="muted">O admin vai confirmar que você é o presidente desse clube.</p>
+      <form id="cf"><div class="field"><label>Mensagem pro admin (opcional)</label><input name="message" maxlength="300"></div>
+      <div class="row"><button class="btn primary" type="submit">Enviar pedido</button><button type="button" class="btn ghost" data-close>Cancelar</button></div></form>`);
+    onSubmit(document.getElementById('cf'), async (d) => {
+      const r = await api(`/api/teams/${b.dataset.claim}/claim`, { body: d });
+      closeModal(); toast(r.approved ? 'Time assumido!' : 'Pedido enviado ao admin!'); await refreshMe(); route();
+    });
+  });
+};
+
+routes['criar-time'] = async () => {
+  if (needLogin()) return;
+  $app.innerHTML = `<div class="card" style="max-width:640px;margin:0 auto"><h1>Fundar um clube</h1>
+    <p class="muted">Seu time entra na liga assim que o admin aprovar. Você começa com ${coin(state.settings.initial_balance || 50)} Resenhais.</p>
+    <form id="f">
+      <div class="fields"><div><label>Nome do time</label><input name="name" required maxlength="40"></div><div><label>Sigla (3 letras)</label><input name="short" maxlength="3"></div></div>
+      <div class="fields" style="margin-top:12px"><div><label>Mascote</label><input name="mascot" maxlength="40" placeholder="Ex.: Lobo"></div><div><label>Estádio</label><input name="stadium" maxlength="60"></div><div><label>Emoji do escudo</label><input name="emoji" maxlength="8" value="⚽"></div></div>
+      <div class="row" style="margin:14px 0"><div><label>Cor 1</label><input type="color" name="color1" value="#1d4ed8"></div><div><label>Cor 2</label><input type="color" name="color2" value="#ffffff"></div></div>
+      <button class="btn primary" type="submit">Enviar para aprovação</button>
+    </form></div>`;
+  onSubmit(document.getElementById('f'), async (d) => {
+    await api('/api/teams', { body: d }); await refreshMe(); toast('Pedido enviado! Aguarde o admin.'); location.hash = '#/times';
+  });
+};
+
+// ---------- PÁGINA DO TIME ----------
+let teamTab = 'escalacao';
+routes.time = async (id, tab) => {
+  if (tab) teamTab = tab;
+  const d = await api(`/api/teams/${id}`);
+  const t = d.team;
+  const mine = d.canManage;
+  const tabs = [['escalacao', 'Escalação'], ['elenco', `Elenco (${d.players.length})`], ['jogos', 'Jogos'], ['transferencias', 'Transferências']];
+  if (mine) tabs.push(['extrato', 'Extrato'], ['editar', 'Editar clube']);
+  if (!tabs.some(([k]) => k === teamTab)) teamTab = 'escalacao';
+  $app.innerHTML = `
+    <section class="team-hero" style="background:linear-gradient(120deg, ${esc(t.color1)}cc, #0a0205 70%)">
+      ${shield(t, 'lg')}
+      <div style="flex:1;min-width:200px">
+        <div class="small" style="opacity:.8;font-weight:700;letter-spacing:.1em">${esc(t.short)}${t.mascot ? ' · ' + esc(t.mascot) : ''}${t.stadium ? ' · 🏟️ ' + esc(t.stadium) : ''}</div>
+        <h1>${esc(t.name)}</h1>
+        <div>Presidente: <b>${esc(d.owner?.display_name || t.president || '—')}</b>${d.owner ? '' : ' <span class="tag">sem conta vinculada</span>'}${t.status !== 'aprovado' ? ` <span class="tag warn">${esc(t.status)}</span>` : ''}</div>
+        <div class="trophies">${d.titles.map((e) => `<span class="tag sale">🏆 Campeão ${esc(e)}</span>`).join('')}${d.finals.map((e) => `<span class="tag">🥈 Vice ${esc(e)}</span>`).join('')}</div>
+      </div>
+      <div style="text-align:right"><div class="small muted">Cofre</div><div style="font-size:26px">${coin(t.balance)}</div></div>
+    </section>
+    <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === teamTab ? 'active' : ''}">${l}</button>`).join('')}</div>
+    <div id="tabBody"></div>`;
+  $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { teamTab = b.dataset.tab; routes.time(id); });
+  const body = document.getElementById('tabBody');
+  ({ escalacao: renderLineup, elenco: renderSquad, jogos: renderTeamMatches, transferencias: renderTeamTransfers, extrato: renderLedger, editar: renderEditTeam })[teamTab](body, d);
+};
+
+function renderLineup(body, d) {
+  const t = d.team, mine = d.canManage;
+  let formation = FORMATIONS[t.formation] ? t.formation : '4-3-3';
+  let lineup = (t.lineup || []).slice();
+  const byId = new Map(d.players.map((p) => [p.id, p]));
+  const draw = () => {
+    const slots = FORMATIONS[formation];
+    while (lineup.length < slots.length) lineup.push(null);
+    lineup = lineup.slice(0, slots.length).map((id) => (byId.has(id) && !byId.get(id).unlisted ? id : null));
+    const inXI = new Set(lineup.filter(Boolean));
+    const bench = d.players.filter((p) => !inXI.has(p.id) && !p.unlisted);
+    const unl = d.players.filter((p) => p.unlisted);
+    const avg = inXI.size ? (lineup.filter(Boolean).reduce((s, id) => s + byId.get(id).overall, 0) / inXI.size).toFixed(1) : '—';
+    body.innerHTML = `<div class="grid g2">
+      <div>
+        <div class="row" style="margin-bottom:12px">
+          <label style="margin:0">Formação</label>
+          <select id="fm" ${mine ? '' : 'disabled'} style="width:auto">${Object.keys(FORMATIONS).map((f) => `<option ${f === formation ? 'selected' : ''}>${f}</option>`).join('')}</select>
+          <span class="spacer"></span><span class="muted small">Média do XI</span> ${avg !== '—' ? ov(avg) : '—'}
+        </div>
+        <div class="pitch-wrap"><div class="pitch" style="--shirt:${esc(t.color1)};--shirt-text:${esc(t.color2)}">
+          ${slots.map((s, i) => {
+            const p = lineup[i] ? byId.get(lineup[i]) : null;
+            return `<div class="slot ${p ? '' : 'vacant'} ${mine ? 'editable' : ''} ${p && p.position !== s.pos ? 'mismatch' : ''}" data-slot="${i}" style="left:${s.x}%;top:${s.y}%">
+              <div class="dot">${p ? (p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : p.overall) : '+'}</div>
+              <div class="nm">${p ? (p.unavailable ? (p.unavailable_reason?.startsWith('Suspenso') ? '🟥 ' : '🤕 ') : '') + esc(p.name) : (mine ? 'Escolher' : '—')}</div><div class="sp">${s.pos}${p && p.position !== s.pos ? ` (${p.position})` : ''}</div></div>`;
+          }).join('')}
+        </div></div>
+        ${mine ? '<div class="row" style="margin-top:14px;justify-content:center"><button class="btn primary" id="saveXI">Salvar escalação</button><button class="btn ghost" id="autoXI">Escalar automaticamente</button></div><p class="muted small" style="text-align:center">Clique numa posição para escolher o jogador. Amarelo = jogando fora da posição de origem.</p>' : ''}
+      </div>
+      <div class="stack">
+        <div class="card flat"><h3>Banco (${bench.length})</h3>${bench.length ? `<table>${bench.map((p) => `<tr><td>${pos(p.position)}</td><td>${esc(p.name)}</td><td class="num">${ov(p.overall)}</td></tr>`).join('')}</table>` : '<p class="muted small">Ninguém no banco.</p>'}</div>
+        <div class="card flat"><h3>Não relacionados (${unl.length})</h3>${unl.length ? `<table>${unl.map((p) => `<tr><td>${pos(p.position)}</td><td>${esc(p.name)}</td><td class="num">${ov(p.overall)}</td></tr>`).join('')}</table>` : '<p class="muted small">Marque no Elenco quem fica fora da lista.</p>'}</div>
+      </div></div>`;
+    if (!mine) return;
+    document.getElementById('fm').onchange = (e) => { formation = e.target.value; draw(); };
+    body.querySelectorAll('[data-slot]').forEach((el) => el.onclick = () => pickForSlot(+el.dataset.slot));
+    document.getElementById('autoXI').onclick = () => {
+      const used = new Set(); lineup = slots.map(() => null);
+      const pool = d.players.filter((p) => !p.unlisted).sort((a, b) => b.overall - a.overall);
+      slots.forEach((s, i) => { const p = pool.find((x) => !used.has(x.id) && x.position === s.pos); if (p) { used.add(p.id); lineup[i] = p.id; } });
+      slots.forEach((s, i) => { if (!lineup[i]) { const p = pool.find((x) => !used.has(x.id) && (s.pos === 'GOL') === (x.position === 'GOL')) || pool.find((x) => !used.has(x.id)); if (p) { used.add(p.id); lineup[i] = p.id; } } });
+      draw();
+    };
+    document.getElementById('saveXI').onclick = () => act(() => api(`/api/teams/${t.id}/lineup`, { method: 'PUT', body: { formation, lineup } }), 'Escalação salva!');
+    function pickForSlot(i) {
+      const s = slots[i];
+      const opts = d.players.filter((p) => !p.unlisted).sort((a, b) => (b.position === s.pos) - (a.position === s.pos) || b.overall - a.overall);
+      openModal(`<h2>${s.pos} — escolher jogador</h2><div class="pick-list">
+        <button data-pid=""><span class="muted">— Deixar vazio —</span></button>
+        ${opts.map((p) => `<button data-pid="${p.id}">${pos(p.position)} <span style="flex:1">${esc(p.name)}${p.unavailable ? ` <span class="tag bad">${esc(p.unavailable_reason || 'fora')}</span>` : ''}</span>${lineup.includes(p.id) ? '<span class="tag">no XI</span>' : ''} ${ov(p.overall)}</button>`).join('')}
+      </div><div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Fechar</button></div>`);
+      document.querySelectorAll('[data-pid]').forEach((b) => b.onclick = () => {
+        const pid = b.dataset.pid ? +b.dataset.pid : null;
+        const prev = lineup.indexOf(pid);
+        if (pid && prev >= 0) lineup[prev] = lineup[i]; // troca de lugar
+        lineup[i] = pid; closeModal(); draw();
+      });
+    }
+  };
+  draw();
+}
+
+function renderSquad(body, d) {
+  const mine = d.canManage;
+  const isAdmin = state.me?.is_admin;
+  const canBuy = state.myTeam && state.myTeam.id !== d.team.id;
+  const xi = new Set(d.team.lineup.filter(Boolean));
+  body.innerHTML = `
+    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga) ou subir overall, use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Posição, venda e "não relacionado" você muda aqui mesmo.</div>` : ''}
+    ${d.players.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Situação</th><th>Mercado</th><th></th></tr></thead>
+      <tbody>${d.players.map((p) => `<tr>
+        <td>${mine ? `<select data-pos="${p.id}" style="width:auto;padding:4px 6px">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : pos(p.position)}</td>
+        <td><div class="row" style="gap:8px;flex-wrap:nowrap">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="">` : ''}<div><b>${esc(p.name)}</b>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</div></div></td>
+        <td class="num">${ov(p.overall)}</td>
+        <td>${p.unlisted ? '<span class="tag">Não relacionado</span>' : xi.has(p.id) ? '<span class="tag ok">Titular</span>' : '<span class="tag info">Reserva</span>'}${p.unavailable ? ` <span class="tag bad">${p.unavailable_reason && p.unavailable_reason.startsWith('Suspenso') ? '🟥' : '🤕'} ${esc(p.unavailable_reason || 'Fora')}</span>` : ''}</td>
+        <td>${p.for_sale ? `<span class="tag sale">À venda${p.asking_price != null ? ` · ${p.asking_price}` : ''}</span>` : ''}</td>
+        <td style="text-align:right;white-space:nowrap">
+          ${mine ? `<button class="btn sm" data-edit="${p.id}">Gerenciar</button>` : ''}
+          ${canBuy ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : ''}
+          ${isAdmin && !mine ? `<button class="btn sm" data-edit="${p.id}">Admin</button>` : ''}
+        </td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">Elenco vazio. ${mine ? 'Peça seus personagens em <a href="#/negociacoes/pedidos">Pedidos ao admin</a>.' : ''}</div>`}`;
+  body.querySelectorAll('[data-pos]').forEach((s) => s.onchange = () => act(() => api(`/api/players/${s.dataset.pos}`, { method: 'PUT', body: { position: s.value } }), 'Posição atualizada'));
+  body.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editPlayerModal(d.players.find((p) => p.id === +b.dataset.edit)));
+  body.querySelectorAll('[data-buy]').forEach((b) => b.onclick = () => offerModal(d.players.find((p) => p.id === +b.dataset.buy), d.team));
+}
+
+async function editPlayerModal(p) {
+  const isAdmin = state.me?.is_admin;
+  const teams = isAdmin ? await api('/api/teams') : [];
+  openModal(`<h2>${esc(p.name)}</h2>
+    <form id="pf">
+      ${isAdmin ? `<div class="fields"><div><label>Nome</label><input name="name" value="${esc(p.name)}"></div><div><label>Obra / origem</label><input name="origin" value="${esc(p.origin || '')}"></div></div>
+      <div class="fields" style="margin-top:12px"><div><label>Overall</label><input name="overall" type="number" min="1" max="99" value="${p.overall}"></div>
+      <div><label>Time</label><select name="team_id"><option value="">— Sem clube —</option>${teams.map((t) => `<option value="${t.id}" ${t.id === p.team_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div></div>` : ''}
+      <div class="fields" style="margin-top:12px"><div><label>Posição</label><select name="position">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      <div><label>Foto (URL, opcional)</label><input name="image_url" value="${esc(p.image_url || '')}" placeholder="https://..."></div></div>
+      <div style="margin:14px 0" class="stack">
+        <label class="check"><input type="checkbox" name="unlisted" ${p.unlisted ? 'checked' : ''}> Não relacionado (fora da lista de jogo)</label>
+        <label class="check"><input type="checkbox" name="for_sale" ${p.for_sale ? 'checked' : ''}> Colocar à venda no mercado</label>
+        <div><label>Preço pedido em Resenhais (opcional — quem oferecer isso vai direto pra homologação)</label><input name="asking_price" type="number" min="0" value="${p.asking_price ?? ''}"></div>
+      </div>
+      <div class="row"><button class="btn primary" type="submit">Salvar</button><button type="button" class="btn ghost" data-close>Cancelar</button>
+      ${isAdmin ? '<span class="spacer"></span><button type="button" class="btn danger" id="delP">Excluir</button>' : ''}</div>
+    </form>`);
+  onSubmit(document.getElementById('pf'), async (d) => {
+    await api(`/api/players/${p.id}`, { method: 'PUT', body: d }); closeModal(); toast('Salvo!'); route();
+  });
+  const del = document.getElementById('delP');
+  if (del) del.onclick = () => { if (confirm(`Excluir ${p.name} de vez?`)) act(async () => { await api(`/api/admin/players/${p.id}`, { method: 'DELETE' }); closeModal(); }, 'Jogador excluído'); };
+}
+
+async function offerModal(p, seller) {
+  if (!state.myTeam) { toast('Você precisa ter um time aprovado para negociar.', true); return; }
+  const mine = await api(`/api/teams/${state.myTeam.id}`);
+  const free = !p.team_id;
+  openModal(`<h2>Solicitar ${esc(p.name)}</h2>
+    <div class="row" style="margin-bottom:12px">${pos(p.position)} ${ov(p.overall)} ${seller ? teamChip(seller) : '<span class="tag">Sem clube</span>'}
+      ${p.for_sale && p.asking_price != null ? `<span class="tag sale">Pedem ${p.asking_price}</span>` : ''}</div>
+    <form id="of">
+      <div class="field"><label>Resenhais oferecidos (seu saldo: ${mine.team.balance})</label><input name="amount" type="number" min="0" max="${mine.team.balance}" value="${p.asking_price ?? 0}"></div>
+      ${free ? '' : `<label>Jogadores do seu time na troca (opcional)</label>
+      <div class="pick-list" style="max-height:220px;margin-bottom:12px">${mine.players.map((x) => `<label class="check" style="padding:7px 10px;border-bottom:1px solid var(--line)"><input type="checkbox" data-multi="1" name="op" value="${x.id}"> ${pos(x.position)} <span style="flex:1">${esc(x.name)}</span> ${ov(x.overall)}</label>`).join('') || '<p class="muted small" style="padding:10px">Seu elenco está vazio.</p>'}</div>`}
+      <div class="field"><label>Recado pro dono (opcional)</label><input name="message" maxlength="300" placeholder="Ex.: troca pau a pau, você ainda sai ganhando"></div>
+      <p class="small muted">${free ? 'Jogador sem clube: o pedido vai direto pro admin.' : 'O dono do time recebe a proposta e aceita ou recusa. Depois, o admin homologa.'}</p>
+      <div class="row"><button class="btn gold" type="submit">Enviar proposta</button><button type="button" class="btn ghost" data-close>Cancelar</button></div>
+    </form>`);
+  onSubmit(document.getElementById('of'), async (d) => {
+    const offer_players = [...document.querySelectorAll('#of input[name=op]:checked')].map((c) => +c.value);
+    const r = await api('/api/transfers', { body: { player_id: p.id, amount: +d.amount || 0, offer_players, message: d.message } });
+    closeModal(); toast(r.status === 'aguardando_admin' ? 'Proposta enviada direto para homologação!' : 'Proposta enviada ao dono!'); await refreshMe();
+  });
+}
+
+function renderTeamMatches(body, d) {
+  body.innerHTML = `<div class="card">${d.matches.length ? d.matches.map(matchRow).join('') : '<div class="empty">Sem jogos nesta temporada ainda.</div>'}</div>`;
+}
+function renderTeamTransfers(body, d) {
+  body.innerHTML = d.transfers.length ? d.transfers.map(transferLine).join('') : '<div class="empty">Nenhuma transferência concluída.</div>';
+}
+function renderLedger(body, d) {
+  body.innerHTML = `<div class="card"><h3>Extrato de Resenhais</h3><table><thead><tr><th>Data</th><th>Descrição</th><th class="num">Valor</th></tr></thead>
+    <tbody>${d.ledger.map((l) => `<tr><td class="small muted">${fmtDate(l.created_at)}</td><td>${esc(l.reason)}</td><td class="num">${coin(l.amount)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function renderEditTeam(body, d) {
+  const t = d.team;
+  body.innerHTML = `<div class="card" style="max-width:640px;margin-bottom:16px"><h3>Escudo</h3>
+    <div class="row">${shield(t, 'lg')}<div class="stack" style="flex:1">
+      <p class="small muted" style="margin:0">PNG com fundo transparente fica melhor. A imagem é ajustada para 256×256.</p>
+      <div class="row"><label class="btn primary" style="margin:0">Enviar escudo<input type="file" id="logoIn" accept="image/*" hidden></label>
+      ${t.logo_v ? '<button class="btn danger" id="logoDel" type="button">Remover</button>' : ''}</div></div></div></div>
+    <div class="card" style="max-width:640px"><form id="ef">
+    ${state.me.is_admin ? `<div class="field"><label>Nome (só admin)</label><input name="name" value="${esc(t.name)}"></div>` : ''}
+    <div class="fields"><div><label>Sigla</label><input name="short" maxlength="3" value="${esc(t.short)}"></div><div><label>Emoji do escudo</label><input name="emoji" maxlength="8" value="${esc(t.emoji)}"></div></div>
+    <div class="fields" style="margin-top:12px"><div><label>Mascote</label><input name="mascot" value="${esc(t.mascot || '')}"></div><div><label>Estádio</label><input name="stadium" value="${esc(t.stadium || '')}"></div></div>
+    <div class="row" style="margin:14px 0"><div><label>Cor 1</label><input type="color" name="color1" value="${esc(t.color1)}"></div><div><label>Cor 2</label><input type="color" name="color2" value="${esc(t.color2)}"></div></div>
+    <button class="btn primary" type="submit">Salvar</button></form></div>`;
+  onSubmit(document.getElementById('ef'), async (f) => { await api(`/api/teams/${t.id}`, { method: 'PUT', body: f }); toast('Clube atualizado!'); route(); });
+  bindLogoUpload(document.getElementById('logoIn'), t.id);
+  const del = document.getElementById('logoDel');
+  if (del) del.onclick = () => act(() => api(`/api/teams/${t.id}/logo`, { method: 'PUT', body: { logo: null } }), 'Escudo removido');
+}
+
+// Lê a imagem, ajusta para 256x256 (sem cortar) e envia como data URL
+function imageToDataURL(file, size = 256) {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) return reject(new Error('Escolha um arquivo de imagem.'));
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = size;
+      const k = Math.min(size / img.width, size / img.height);
+      const w = img.width * k, h = img.height * k;
+      c.getContext('2d').drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = () => reject(new Error('Não consegui ler essa imagem.'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+function bindLogoUpload(input, teamId) {
+  if (!input) return;
+  input.onchange = async () => {
+    const f = input.files[0]; if (!f) return;
+    act(async () => api(`/api/teams/${teamId}/logo`, { method: 'PUT', body: { logo: await imageToDataURL(f) } }), 'Escudo atualizado!');
+  };
+}
+
+// ---------- MERCADO ----------
+const mkt = { q: '', pos: '', team: '', for_sale: false, sort: 'overall' };
+routes.mercado = async (sub) => {
+  const settings = await api('/api/settings'); state.settings = settings;
+  const open = settings.market_open === '1';
+  if (sub === 'feed') {
+    const feed = await api('/api/transfers/feed');
+    $app.innerHTML = `<div class="card-head"><h1>Transferências</h1><a class="btn" href="#/mercado">← Voltar ao mercado</a></div>
+      ${feed.length ? feed.map((t) => `${transferLine(t)}<div class="small muted" style="margin:-4px 0 10px 4px">${fmtDate(t.updated_at)}</div>`).join('') : '<div class="empty">Nenhuma transferência ainda.</div>'}`;
+    return;
+  }
+  const teams = await api('/api/teams');
+  $app.innerHTML = `
+    <div class="card-head"><h1>Mercado</h1><div class="row"><span class="tag ${open ? 'ok' : 'bad'}">${open ? `Aberto${settings.market_deadline ? ' até ' + new Date(settings.market_deadline + 'T12:00').toLocaleDateString('pt-BR') : ''}` : 'Fechado'}</span><a class="btn sm" href="#/mercado/feed">Transferências concluídas</a></div></div>
+    ${state.myTeam ? `<div class="notice" style="margin-bottom:14px">Seu saldo: ${coin(state.myTeam.balance)} · Clique em <b>Solicitar</b> para fazer uma proposta. O dono decide, o admin homologa.</div>` : ''}
+    <div class="card" style="margin-bottom:14px"><div class="fields">
+      <div><label>Buscar</label><input id="mq" placeholder="Nome ou obra" value="${esc(mkt.q)}"></div>
+      <div><label>Posição</label><select id="mpos"><option value="">Todas</option>${POSITIONS.map((p) => `<option ${p === mkt.pos ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+      <div><label>Time</label><select id="mteam"><option value="">Todos</option><option value="livre" ${mkt.team === 'livre' ? 'selected' : ''}>Sem clube</option>${teams.map((t) => `<option value="${t.id}" ${String(t.id) === mkt.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
+      <div><label>Ordenar</label><select id="msort"><option value="overall">Overall</option><option value="name" ${mkt.sort === 'name' ? 'selected' : ''}>Nome</option><option value="price" ${mkt.sort === 'price' ? 'selected' : ''}>Preço</option></select></div>
+    </div><label class="check" style="margin-top:12px"><input type="checkbox" id="msale" ${mkt.for_sale ? 'checked' : ''}> Só quem está à venda</label></div>
+    <div id="mlist" class="card"><div class="loading">Carregando…</div></div>`;
+  const load = async () => {
+    const qs = new URLSearchParams({ q: mkt.q, pos: mkt.pos, team: mkt.team, sort: mkt.sort, ...(mkt.for_sale ? { for_sale: 1 } : {}) });
+    const list = await api('/api/players?' + qs);
+    const el = document.getElementById('mlist');
+    el.innerHTML = list.length ? `<div class="table-wrap"><table><thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Clube</th><th>Mercado</th><th></th></tr></thead><tbody>
+      ${list.map((p) => {
+        const team = p.team_id ? { id: p.team_id, name: p.team_name, emoji: p.team_emoji, color1: p.team_color1, color2: p.team_color2, logo_v: p.team_logo_v } : null;
+        const own = state.myTeam && p.team_id === state.myTeam.id;
+        return `<tr><td>${pos(p.position)}</td><td><b>${esc(p.name)}</b>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</td><td class="num">${ov(p.overall)}</td>
+        <td>${teamChip(team)}</td><td>${p.for_sale ? `<span class="tag sale">À venda${p.asking_price != null ? ` · ${p.asking_price}` : ''}</span>` : ''}</td>
+        <td style="text-align:right">${state.myTeam && !own && open ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : own ? '<span class="tag">seu</span>' : ''}</td></tr>`;
+      }).join('')}</tbody></table></div>` : '<div class="empty">Nenhum personagem encontrado.</div>';
+    el.querySelectorAll('[data-buy]').forEach((b) => b.onclick = () => {
+      const p = list.find((x) => x.id === +b.dataset.buy);
+      offerModal(p, p.team_id ? { id: p.team_id, name: p.team_name, emoji: p.team_emoji, color1: p.team_color1, color2: p.team_color2, logo_v: p.team_logo_v } : null);
+    });
+  };
+  let deb;
+  document.getElementById('mq').oninput = (e) => { mkt.q = e.target.value; clearTimeout(deb); deb = setTimeout(load, 250); };
+  document.getElementById('mpos').onchange = (e) => { mkt.pos = e.target.value; load(); };
+  document.getElementById('mteam').onchange = (e) => { mkt.team = e.target.value; load(); };
+  document.getElementById('msort').onchange = (e) => { mkt.sort = e.target.value; load(); };
+  document.getElementById('msale').onchange = (e) => { mkt.for_sale = e.target.checked; load(); };
+  load();
+};
+
+// ---------- NEGOCIAÇÕES ----------
+routes.negociacoes = async (sub) => {
+  if (needLogin()) return;
+  if (!state.myTeam) {
+    $app.innerHTML = `<div class="empty">Você precisa de um time aprovado para negociar. <a href="#/times">Escolher time</a></div>`;
+    return;
+  }
+  const [mine, reqs] = await Promise.all([api('/api/transfers/mine'), api('/api/requests/mine')]);
+  const tabs = [['recebidas', `Recebidas${state.pendingOffers ? ` (${state.pendingOffers})` : ''}`], ['enviadas', 'Enviadas'], ['pedidos', 'Pedidos ao admin']];
+  const cur = tabs.some(([k]) => k === sub) ? sub : 'recebidas';
+  $app.innerHTML = `<h1>Negociações</h1>
+    <div class="tabs">${tabs.map(([k, l]) => `<button class="${k === cur ? 'active' : ''}" onclick="location.hash='#/negociacoes/${k}'">${l}</button>`).join('')}</div><div id="nb"></div>`;
+  const nb = document.getElementById('nb');
+  const offerCard = (t, side) => `<div class="offer">
+    <div class="swap">${side === 'received' ? teamChip(t.buyer) : teamChip(t.seller)} <span class="muted small">${side === 'received' ? 'quer' : 'você pediu'}</span>
+      <b>${esc(t.player?.name)}</b> ${t.player ? pos(t.player.position) + ' ' + ov(t.player.overall) : ''}<span class="spacer"></span>${statusTag(t.status)}</div>
+    <div class="small" style="margin-top:8px">Oferta: ${t.amount ? coin(t.amount) : ''}${t.amount && t.offer_players.length ? ' + ' : ''}${t.offer_players.map((p) => `<b>${esc(p.name)}</b> (${p.position} ${p.overall})`).join(', ')}${!t.amount && !t.offer_players.length ? '<span class="muted">nada (de graça)</span>' : ''}</div>
+    ${t.message ? `<div class="small muted" style="margin-top:4px">“${esc(t.message)}”</div>` : ''}
+    ${t.admin_note ? `<div class="small" style="margin-top:4px;color:var(--yellow)">Obs.: ${esc(t.admin_note)}</div>` : ''}
+    <div class="row small muted" style="margin-top:8px">${fmtDate(t.created_at)}<span class="spacer"></span>
+      ${side === 'received' && t.status === 'aguardando_dono' ? `<button class="btn sm primary" data-acc="${t.id}">Aceitar</button><button class="btn sm danger" data-rej="${t.id}">Recusar</button>` : ''}
+      ${side === 'sent' && ['aguardando_dono', 'aguardando_admin'].includes(t.status) ? `<button class="btn sm ghost" data-can="${t.id}">Cancelar</button>` : ''}
+    </div></div>`;
+  if (cur === 'recebidas') {
+    nb.innerHTML = mine.received.length ? mine.received.map((t) => offerCard(t, 'received')).join('') : '<div class="empty">Nenhuma proposta recebida.</div>';
+  } else if (cur === 'enviadas') {
+    nb.innerHTML = mine.sent.length ? mine.sent.map((t) => offerCard(t, 'sent')).join('') : '<div class="empty">Você não fez propostas. Vá ao <a href="#/mercado">mercado</a>.</div>';
+  } else {
+    const team = await api(`/api/teams/${state.myTeam.id}`);
+    nb.innerHTML = `<div class="grid g2"><div class="card"><h2>Novo pedido</h2>
+      <form id="rf">
+        <div class="field"><label>Tipo</label><select name="type" id="rtype">
+          <option value="novo_jogador">Cadastrar personagem(ns) no meu time</option>
+          <option value="renovacao">Renovação — subir overall de um jogador</option>
+          <option value="outro">Outro pedido</option></select></div>
+        <div id="rfields"></div>
+        <button class="btn primary" type="submit">Enviar ao admin</button>
+      </form></div>
+      <div class="card"><h2>Meus pedidos</h2>${reqs.length ? reqs.map((r) => `<div class="offer">
+        <div class="row"><b>${esc(REQ_LABEL[r.type] || r.type)}</b><span class="spacer"></span>${statusTag(r.status)}</div>
+        <div class="small muted" style="margin-top:6px">${requestSummary(r)}</div>
+        ${r.admin_note ? `<div class="small" style="color:var(--yellow)">Admin: ${esc(r.admin_note)}</div>` : ''}
+        <div class="row small muted" style="margin-top:6px">${fmtDate(r.created_at)}<span class="spacer"></span>${r.status === 'pendente' ? `<button class="btn sm ghost" data-rc="${r.id}">Cancelar</button>` : ''}</div></div>`).join('') : '<div class="empty">Nenhum pedido.</div>'}</div></div>`;
+    const fields = () => {
+      const type = document.getElementById('rtype').value;
+      document.getElementById('rfields').innerHTML = type === 'novo_jogador' ? `
+        <div class="field"><label>Um personagem por linha: <code>Nome (POS) OVER [Obra]</code></label>
+        <textarea name="lines" placeholder="Theodore (MEI) 96 [Alvin e os Esquilos]\nSuperman Leiteiro (PE) 95\nGojo (ATA) 94 [Jujutsu Kaisen]"></textarea></div>
+        <div class="field"><label>Observação (ex.: pick 1 da LR9, contratação de fora)</label><input name="note" maxlength="300"></div>
+        <p class="small muted">Posições: ${POSITIONS.join(', ')}. O admin pode ajustar o overall antes de aprovar.</p>`
+        : type === 'renovacao' ? `
+        <div class="fields"><div><label>Jogador</label><select name="player_id">${team.players.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.overall})</option>`).join('')}</select></div>
+        <div><label>Novo overall</label><input name="new_overall" type="number" min="1" max="99" value="96"></div></div>
+        <div class="field" style="margin-top:12px"><label>Observação</label><input name="note" maxlength="300"></div>`
+        : `<div class="field"><label>Descreva o pedido</label><textarea name="note" style="font-family:inherit"></textarea></div>`;
+    };
+    document.getElementById('rtype').onchange = fields; fields();
+    onSubmit(document.getElementById('rf'), async (d) => { await api('/api/requests', { body: d }); toast('Pedido enviado ao admin!'); route(); });
+    nb.querySelectorAll('[data-rc]').forEach((b) => b.onclick = () => act(() => api(`/api/requests/${b.dataset.rc}/cancel`, { method: 'POST' }), 'Pedido cancelado'));
+  }
+  nb.querySelectorAll('[data-acc]').forEach((b) => b.onclick = () => { if (confirm('Aceitar essa proposta? Ela vai para homologação do admin.')) act(() => api(`/api/transfers/${b.dataset.acc}/accept`, { method: 'POST' }), 'Proposta aceita!'); });
+  nb.querySelectorAll('[data-rej]').forEach((b) => b.onclick = () => { const note = prompt('Quer deixar um recado? (opcional)') ?? null; if (note !== null) act(() => api(`/api/transfers/${b.dataset.rej}/reject`, { body: { note } }), 'Proposta recusada'); });
+  nb.querySelectorAll('[data-can]').forEach((b) => b.onclick = () => act(() => api(`/api/transfers/${b.dataset.can}/cancel`, { method: 'POST' }), 'Proposta cancelada'));
+};
+
+function requestSummary(r) {
+  const p = r.payload || {};
+  if (r.type === 'novo_jogador') return (p.players || []).map((x) => `${esc(x.name)} (${x.position} ${x.overall})`).join(', ') + (p.note ? ` — ${esc(p.note)}` : '');
+  if (r.type === 'renovacao') return `${esc(p.player_name)}: ${p.from} → ${p.to}${p.note ? ` — ${esc(p.note)}` : ''}`;
+  if (r.type === 'assumir_time') return `Assumir ${esc(p.team)}${p.message ? ` — “${esc(p.message)}”` : ''}`;
+  if (r.type === 'criar_time') return `Fundar ${esc(p.name)}`;
+  return esc(p.note || '');
+}
+
+// ---------- TRANSMISSÃO DA PARTIDA ----------
+let watchTimer = null;
+function stopWatch() { if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; } }
+window.addEventListener('hashchange', stopWatch);
+
+const EV_ICON = { goal: '⚽', red: '🟥', yellow: '🟨', injury: '🤕', sub: '🔁', save: '🧤', penSave: '🧤', woodwork: '🥅', miss: '😱', penalty: '⚠️', penMiss: '❌',
+  half: '⏸', end: '🏁', kickoff: '▶', second: '▶', added: '⏱', shootGoal: '✅', shootMiss: '❌', shootoutStart: '🎯', shootoutEnd: '🏆', shot: '👟', info: '·' };
+const clockOf = (e) => (e.min === 120 ? 'Pên.' : e.add ? `${e.min}+${e.add}'` : `${e.min}'`);
+
+routes.jogo = async (id) => {
+  stopWatch();
+  const first = await api(`/api/matches/${id}/watch`);
+  const m = first.match;
+  if (!first.sim) {
+    $app.innerHTML = `<div class="empty">Esse jogo ${m.played ? 'foi lançado manualmente, não tem transmissão' : 'ainda não foi simulado'}.</div>`;
+    return;
+  }
+  const st = { speed: 'normal', idx: 0, t: 0, playing: true, events: first.sim.events, live: first.live, sim: first.sim, done: false, last: Date.now(), skew: first.now - Date.now() };
+  $app.innerHTML = `
+    <div class="card broadcast">
+      <div class="bc-top"><span class="small muted">${m.stage === 'liga' ? `${esc(m.season)} · Rodada ${m.round ?? ''}` : `${esc(m.season)} · ${esc(STAGES[m.stage])}`}</span>
+        <span id="bcStatus"></span></div>
+      <div class="bc-board">
+        <a class="bc-team" href="#/time/${m.home.id}">${shield(m.home, 'lg')}<b>${esc(m.home.name)}</b></a>
+        <div class="bc-center"><div class="bc-score" id="bcScore">0 – 0</div><div class="bc-clock" id="bcClock">0'</div><div class="small muted" id="bcAgg"></div></div>
+        <a class="bc-team" href="#/time/${m.away.id}">${shield(m.away, 'lg')}<b>${esc(m.away.name)}</b></a>
+      </div>
+      <div class="bc-bar"><i id="bcBar"></i></div>
+      <div class="row" id="bcCtrl" style="justify-content:center;margin-top:12px">
+        <button class="btn sm" data-speed="normal">Normal</button><button class="btn sm" data-speed="rapido">Rápido</button>
+        <button class="btn sm" data-speed="direto">Direto pro resultado</button><button class="btn sm ghost" id="bcPause">⏸ Pausar</button></div>
+    </div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><h2>Lance a lance</h2><ol class="feed bc-feed" id="bcFeed"></ol></div>
+      <div class="stack"><div class="card" id="bcSide"><h2>Escalações</h2><div id="bcLineups"></div></div><div class="card hidden" id="bcStats"></div></div>
+    </div>`;
+  const $ = (x) => document.getElementById(x);
+  const feed = $('bcFeed');
+  if (first.sim.aggregate) $('bcAgg').textContent = `Ida: ${m.away.short} ${first.sim.aggregate.away} x ${first.sim.aggregate.home} ${m.home.short}`;
+
+  const lineupsHtml = (final) => ['home', 'away'].map((side) => {
+    const team = m[side]; const list = st.sim.lineups[side] || [];
+    const starters = list.filter((p) => p.starter !== false); const subs = final ? list.filter((p) => p.starter === false) : [];
+    const marks = (p) => (!final ? '' : `${p.goals ? ' ' + '⚽'.repeat(p.goals) : ''}${p.red ? ' 🟥' : p.yellow ? ' 🟨' : ''}${p.injured ? ' 🤕' : ''}${p.subOff != null && !p.injured && !p.red ? ` <span class="muted small">↓${p.subOff}'</span>` : ''}${p.subOn != null ? ` <span class="muted small">↑${p.subOn}'</span>` : ''}`);
+    const row = (p) => `<tr><td>${pos(p.slot || p.position)}</td><td>${esc(p.name)}${marks(p)}</td>
+      <td class="num">${final && p.rating != null ? `<span class="ov ${p.rating >= 8 ? 't95' : p.rating >= 7 ? 't94' : ''}">${p.rating.toFixed(1)}</span>` : ov(p.overall)}</td></tr>`;
+    return `<div style="margin-bottom:14px"><div class="row" style="margin-bottom:6px">${teamChip(team)}<span class="spacer"></span><span class="tag">${esc(st.sim.formations?.[side] || '')}</span></div>
+      <table>${starters.map(row).join('')}${subs.length ? `<tr><td colspan="3" class="small muted">Entraram</td></tr>${subs.map(row).join('')}` : ''}</table></div>`;
+  }).join('');
+  $('bcLineups').innerHTML = lineupsHtml(false);
+
+  const evHtml = (e) => {
+    const side = e.side ? m[e.side] : null;
+    return `<li class="bc-ev ${e.important ? 'imp' : ''} ev-${e.type}"><span class="bc-min">${clockOf(e)}</span><span class="bc-ic">${EV_ICON[e.type] || '·'}</span>
+      <div style="flex:1">${side && e.type !== 'info' ? `<span class="small muted">${esc(side.short || side.name)} · </span>` : ''}${esc(e.text)}</div></li>`;
+  };
+  const showUpTo = (n) => {
+    const evs = st.events;
+    while (st.idx < n && st.idx < evs.length) { feed.insertAdjacentHTML('afterbegin', evHtml(evs[st.idx])); st.idx++; }
+    const lastE = evs[st.idx - 1];
+    if (lastE) {
+      $('bcScore').textContent = `${lastE.score[0]} – ${lastE.score[1]}`;
+      if (lastE.type === 'goal') { $('bcScore').classList.remove('flash'); void $('bcScore').offsetWidth; $('bcScore').classList.add('flash'); }
+    }
+  };
+  const setClock = (minute) => { $('bcClock').textContent = minute; };
+  const finish = () => {
+    st.done = true; stopWatch();
+    const sim = st.sim; const s = sim.stats;
+    if (!s) return; // ao vivo acabou: recarrega para pegar estatísticas
+    showUpTo(st.events.length);
+    $('bcScore').textContent = `${sim.score.home} – ${sim.score.away}`;
+    setClock(sim.shootout ? `Pênaltis ${sim.shootout.home} x ${sim.shootout.away}` : 'Fim de jogo');
+    $('bcBar').style.width = '100%';
+    $('bcStatus').innerHTML = '<span class="tag">Encerrado</span>';
+    $('bcLineups').innerHTML = lineupsHtml(true);
+    const bar = (label, h, a, pct) => { const tot = h + a || 1; return `<div class="bc-stat"><div class="row small"><b>${h}${pct ? '%' : ''}</b><span class="spacer"></span><span class="muted">${label}</span><span class="spacer"></span><b>${a}${pct ? '%' : ''}</b></div>
+      <div class="bc-sbar"><i style="width:${(h / tot) * 100}%;background:${esc(m.home.color1)}"></i><i style="width:${(a / tot) * 100}%;background:${esc(m.away.color1)}"></i></div></div>`; };
+    $('bcStats').classList.remove('hidden');
+    $('bcStats').innerHTML = `<h2>Estatísticas</h2>
+      ${sim.mvp ? `<div class="notice" style="margin-bottom:12px">⭐ Craque do jogo: <b>${esc(sim.mvp.name)}</b> (${esc(m[sim.mvp.side].name)}) — nota ${sim.mvp.rating.toFixed(1)}</div>` : ''}
+      ${bar('Posse de bola', s.home.poss, s.away.poss, true)}${bar('Finalizações', s.home.shots, s.away.shots)}${bar('No gol', s.home.onTarget, s.away.onTarget)}
+      ${bar('Defesas', s.home.saves, s.away.saves)}${bar('Escanteios', s.home.corners, s.away.corners)}${bar('Faltas', s.home.fouls, s.away.fouls)}
+      ${bar('Amarelos', s.home.yellows, s.away.yellows)}${bar('Vermelhos', s.home.reds, s.away.reds)}`;
+  };
+
+  // ----- modo AO VIVO: o servidor libera os lances no tempo certo -----
+  if (st.live) {
+    $('bcCtrl').innerHTML = '<span class="small muted">Transmissão ao vivo: todo mundo vê os lances ao mesmo tempo. Depois do apito final dá pra rever em qualquer velocidade.</span>';
+    $('bcStatus').innerHTML = '<span class="tag bad live-tag">🔴 AO VIVO</span>';
+    const perMin = LREngine.SPEEDS.normal.perMin;
+    let base = { elapsed: first.live.elapsed, at: Date.now(), offsets: first.sim.offsets };
+    const tick = () => {
+      const elapsed = base.elapsed + (Date.now() - base.at);
+      const lastI = st.idx - 1; const lastE = st.events[lastI];
+      if (elapsed < 0) setClock(`Começa em ${Math.ceil(-elapsed / 1000)}s`);
+      else if (lastE) {
+        const extra = Math.floor(Math.max(0, elapsed - (base.offsets[lastI] || 0)) / perMin);
+        const halfCap = lastE.min < 45 ? 45 : 90;
+        const mm = lastE.type === 'half' ? 'Intervalo' : lastE.type === 'end' ? 'Fim de jogo' : lastE.min >= 120 ? 'Pênaltis'
+          : lastE.add ? `${lastE.min}+${Math.min(lastE.add + extra, 9)}'` : `${Math.min(lastE.min + extra, halfCap)}'`;
+        setClock(mm);
+      }
+      const total = first.live.end - first.live.start;
+      $('bcBar').style.width = `${Math.min(100, Math.max(0, (elapsed / total) * 100))}%`;
+    };
+    const poll = async () => {
+      try {
+        const d = await api(`/api/matches/${id}/watch`);
+        if (!d.live) { st.sim = d.sim; st.events = d.sim.events; finish(); return; }
+        st.events = d.sim.events; base = { elapsed: d.live.elapsed, at: Date.now(), offsets: d.sim.offsets };
+        showUpTo(st.events.length);
+        watchTimer = setTimeout(poll, Math.min(3000, Math.max(400, d.next_in ?? 2000)));
+      } catch { watchTimer = setTimeout(poll, 3000); }
+    };
+    showUpTo(st.events.length);
+    const clockLoop = () => { if (location.hash.startsWith(`#/jogo/${id}`) && !st.done) { tick(); setTimeout(clockLoop, 250); } };
+    clockLoop();
+    watchTimer = setTimeout(poll, Math.min(3000, Math.max(400, first.next_in ?? 2000)));
+    return;
+  }
+
+  // ----- replay: velocidade escolhida pelo torcedor -----
+  let offsets = LREngine.schedule(st.events, 'normal');
+  const total = () => offsets[offsets.length - 1] || 1;
+  const markSpeed = () => document.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('primary', b.dataset.speed === st.speed));
+  const loop = () => {
+    if (!location.hash.startsWith(`#/jogo/${id}`)) return;
+    const now = Date.now();
+    const dt = now - st.last; st.last = now;
+    if (st.playing && !st.done) {
+      st.t += dt;
+      let n = st.idx; while (n < offsets.length && offsets[n] <= st.t) n++;
+      showUpTo(n);
+      const lastE = st.events[st.idx - 1];
+      if (lastE) {
+        const perMin = LREngine.SPEEDS[st.speed].perMin;
+        const extra = Math.floor(Math.max(0, st.t - offsets[st.idx - 1]) / perMin);
+        const next = st.events[st.idx];
+        const cap = next ? (next.add ? next.min : next.min) : lastE.min;
+        setClock(lastE.type === 'half' ? 'Intervalo' : lastE.min >= 120 ? 'Pênaltis' : lastE.add ? `${lastE.min}+${lastE.add}'` : `${Math.min(lastE.min + extra, Math.max(cap, lastE.min))}'`);
+      }
+      $('bcBar').style.width = `${Math.min(100, (st.t / total()) * 100)}%`;
+      if (st.idx >= st.events.length && st.t >= total()) { finish(); return; }
+    }
+    watchTimer = setTimeout(loop, 60);
+  };
+  document.querySelectorAll('[data-speed]').forEach((b) => b.onclick = () => {
+    if (st.done) { // recomeçar
+      st.done = false; st.idx = 0; st.t = 0; feed.innerHTML = ''; $('bcStats').classList.add('hidden'); $('bcLineups').innerHTML = lineupsHtml(false); $('bcStatus').innerHTML = '';
+      if (b.dataset.speed === 'direto') { finish(); return; }
+      st.speed = b.dataset.speed; offsets = LREngine.schedule(st.events, st.speed); markSpeed(); st.playing = true; st.last = Date.now(); watchTimer = setTimeout(loop, 60); return;
+    }
+    if (b.dataset.speed === 'direto') { finish(); return; }
+    const newOff = LREngine.schedule(st.events, b.dataset.speed);
+    st.t = st.idx ? newOff[st.idx - 1] : 0; offsets = newOff; st.speed = b.dataset.speed; markSpeed();
+  });
+  $('bcPause').onclick = () => { st.playing = !st.playing; $('bcPause').textContent = st.playing ? '⏸ Pausar' : '▶ Continuar'; st.last = Date.now(); };
+  markSpeed();
+  $('bcStatus').innerHTML = '<span class="tag info">Replay</span>';
+  watchTimer = setTimeout(loop, 60);
+};
+
+// ---------- TABELA ----------
+routes.tabela = async () => {
+  const [st, matches, settings, stats] = await Promise.all([api('/api/standings'), api('/api/matches'), api('/api/settings'), api('/api/stats')]);
+  const groups = new Map();
+  for (const m of matches) {
+    const key = m.stage === 'liga' ? (m.round ? `Rodada ${m.round}` : 'Fase de liga') : STAGES[m.stage] || m.stage;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
+  }
+  $app.innerHTML = `<h1>${esc(settings.season)} — Tabela</h1>
+    <div class="grid g2"><div class="stack"><div class="card">${standingsTable(st)}</div>
+      <div class="card"><h2>Artilharia</h2>${stats.artilheiros.length ? `<table><thead><tr><th></th><th>Jogador</th><th>Clube</th><th class="num">⚽</th></tr></thead><tbody>
+        ${stats.artilheiros.map((r, i) => `<tr><td class="pos-cell">${i + 1}</td><td><b>${esc(r.name)}</b>${r.pen ? ` <span class="small muted">(${r.pen} pên.)</span>` : ''}</td><td>${r.team ? teamChip(r.team) : '<span class="muted">—</span>'}</td><td class="num"><b>${r.gols}</b></td></tr>`).join('')}
+        </tbody></table>` : '<div class="empty">Sem gols registrados ainda.</div>'}
+        ${stats.expulsos.length ? `<h3 style="margin-top:18px">🟥 Expulsões</h3><table>${stats.expulsos.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.team ? teamChip(r.team) : ''}</td><td class="num">${r.vermelhos}</td></tr>`).join('')}</table>` : ''}
+      </div></div>
+    <div class="card"><h2>Jogos</h2>${groups.size ? [...groups].map(([k, ms]) => `<div class="round-title">${esc(k)}</div>${ms.map(matchRow).join('')}`).join('') : '<div class="empty">Tabela ainda não divulgada.</div>'}</div></div>`;
+};
+
+// ---------- HISTÓRIA ----------
+routes.historia = async () => {
+  const [seasons, teams] = await Promise.all([api('/api/seasons'), api('/api/teams')]);
+  const byName = new Map(teams.map((t) => [t.name, t]));
+  const chip = (n) => (byName.get(n) ? teamChip(byName.get(n)) : `<b>${esc(n || '—')}</b>`);
+  const ranking = teams.filter((t) => t.titles.length || t.finals.length).sort((a, b) => b.titles.length - a.titles.length || b.finals.length - a.finals.length);
+  $app.innerHTML = `<h1>Galeria da Liga Resenha</h1><div class="grid g2">
+    <div class="card"><h2>Todas as finais</h2><div class="table-wrap"><table><thead><tr><th>Edição</th><th>🏆 Campeão</th><th>🥈 Vice</th><th>Sede</th></tr></thead>
+      <tbody>${seasons.slice().reverse().map((s) => `<tr><td><b>${esc(s.edition)}</b></td><td>${s.champion ? chip(s.champion) : '<span class="muted">em disputa</span>'}</td><td>${s.runner_up ? chip(s.runner_up) : '—'}</td><td class="muted">${esc(s.host || '—')}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><h2>Ranking de títulos</h2><table><thead><tr><th>Clube</th><th class="num">🏆</th><th class="num">🥈</th></tr></thead>
+      <tbody>${ranking.map((t) => `<tr><td>${teamChip(t)}</td><td class="num"><b>${t.titles.length}</b></td><td class="num">${t.finals.length}</td></tr>`).join('')}</tbody></table>
+      <p class="small muted" style="margin-top:12px">Pontuação histórica usada pelo admin: Campeão 5 · Vice 4 · 3º 3 · Semi 3 · Quartas 2 · Eliminado na fase de liga −1 · Último −3.</p></div></div>`;
+};
+
+// ---------- ADMIN ----------
+let adminTab = 'pendencias';
+routes.admin = async (tab) => {
+  if (needLogin()) return;
+  if (!state.me.is_admin) { $app.innerHTML = '<div class="empty">Área restrita ao admin.</div>'; return; }
+  if (tab) adminTab = tab;
+  const tabs = [['pendencias', `Pendências${state.pendingAdmin ? ` (${state.pendingAdmin})` : ''}`], ['times', 'Times & Resenhais'], ['jogadores', 'Personagens'], ['partidas', 'Partidas'], ['noticias', 'Notícias'], ['temporadas', 'Temporadas'], ['usuarios', 'Usuários'], ['config', 'Configurações']];
+  $app.innerHTML = `<h1>Painel do Admin</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === adminTab ? 'active' : ''}" onclick="location.hash='#/admin/${k}'">${l}</button>`).join('')}</div><div id="ab"></div>`;
+  await adminViews[adminTab](document.getElementById('ab'));
+};
+
+const adminSim = { live: false, key: null };
+const adminPlayersFilter = { q: '', team: '', pos: '', problems: false, min: 17 };
+const adminViews = {
+  async pendencias(el) {
+    const d = await api('/api/admin/pending');
+    el.innerHTML = `<div class="grid g2"><div class="stack">
+      <div class="card"><h2>Transferências para homologar</h2>${d.transfers.length ? d.transfers.map((t) => `<div class="offer">
+        <div class="swap"><b>${esc(t.player?.name)}</b> ${ov(t.player?.overall)} <span class="spacer"></span>${t.seller ? teamChip(t.seller) : '<span class="muted">Livre</span>'} <span class="arrow">→</span> ${teamChip(t.buyer)}</div>
+        <div class="small" style="margin-top:6px">Pagamento: ${coin(t.amount)}${t.offer_players.length ? ' + ' + t.offer_players.map((p) => `<b>${esc(p.name)}</b> (${p.overall})`).join(', ') : ''}</div>
+        ${t.message ? `<div class="small muted">“${esc(t.message)}”</div>` : ''}
+        <div class="row" style="margin-top:8px"><button class="btn sm primary" data-tok="${t.id}">Homologar</button><button class="btn sm danger" data-tno="${t.id}">Vetar</button></div></div>`).join('') : '<div class="empty">Nada para homologar.</div>'}</div>
+      <div class="card"><h2>Propostas aguardando os donos</h2>${d.openOffers.length ? d.openOffers.map((t) => `<div class="small" style="padding:6px 0;border-bottom:1px solid var(--line)">${esc(t.buyer?.name)} quer <b>${esc(t.player?.name)}</b> do ${esc(t.seller?.name)} — ${t.amount} R + ${t.offer_players.length} jogador(es) <button class="btn sm ghost" data-tno="${t.id}">Vetar</button></div>`).join('') : '<p class="muted small">Nenhuma.</p>'}</div>
+    </div>
+    <div class="stack"><div class="card"><h2>Pedidos</h2>${d.requests.length ? d.requests.map((r) => `<div class="offer">
+        <div class="row"><b>${esc(REQ_LABEL[r.type] || r.type)}</b><span class="spacer"></span>${r.team ? teamChip(r.team) : ''}</div>
+        <div class="small muted">por ${esc(r.user?.display_name || '?')} (@${esc(r.user?.username || '?')}) · ${fmtDate(r.created_at)}</div>
+        <div class="small" style="margin-top:6px">${requestSummary(r)}</div>
+        ${r.type === 'novo_jogador' ? `<textarea data-lines="${r.id}" style="margin-top:8px;min-height:80px">${esc(r.payload.players.map((p) => `${p.name} (${p.position}) ${p.overall}${p.origin ? ` [${p.origin}]` : ''}`).join('\n'))}</textarea><div class="small muted">Você pode ajustar antes de aprovar.</div>` : ''}
+        ${r.type === 'renovacao' ? `<div class="row" style="margin-top:8px"><label style="margin:0">Overall final</label><input type="number" data-ov="${r.id}" value="${r.payload.to}" style="width:90px"></div>` : ''}
+        <div class="row" style="margin-top:8px"><button class="btn sm primary" data-rok="${r.id}">${r.type === 'outro' ? 'Marcar como resolvido' : 'Aprovar'}</button><button class="btn sm danger" data-rno="${r.id}">Recusar</button></div></div>`).join('') : '<div class="empty">Nenhum pedido pendente.</div>'}</div>
+      <div class="card"><h3>Histórico recente</h3>${d.history.map((r) => `<div class="small" style="padding:5px 0;border-bottom:1px solid var(--line)">${statusTag(r.status)} ${esc(REQ_LABEL[r.type] || r.type)} — ${esc(r.team?.name || '')}: ${requestSummary(r)}</div>`).join('') || '<p class="muted small">Vazio.</p>'}</div>
+    </div></div>`;
+    el.querySelectorAll('[data-tok]').forEach((b) => b.onclick = () => act(() => api(`/api/admin/transfers/${b.dataset.tok}/approve`, { method: 'POST' }), 'Transferência concluída!'));
+    el.querySelectorAll('[data-tno]').forEach((b) => b.onclick = () => { const note = prompt('Motivo do veto (opcional)'); if (note !== null) act(() => api(`/api/admin/transfers/${b.dataset.tno}/reject`, { body: { note } }), 'Transferência vetada'); });
+    el.querySelectorAll('[data-rok]').forEach((b) => b.onclick = () => {
+      const id = b.dataset.rok; const lines = el.querySelector(`[data-lines="${id}"]`); const o = el.querySelector(`[data-ov="${id}"]`);
+      act(() => api(`/api/admin/requests/${id}/approve`, { body: { ...(lines ? { lines: lines.value } : {}), ...(o ? { overall: o.value } : {}) } }), 'Aprovado!');
+    });
+    el.querySelectorAll('[data-rno]').forEach((b) => b.onclick = () => { const note = prompt('Motivo (opcional)'); if (note !== null) act(() => api(`/api/admin/requests/${b.dataset.rno}/reject`, { body: { note } }), 'Recusado'); });
+  },
+
+  async times(el) {
+    const [teams, users] = await Promise.all([api('/api/teams?all=1'), api('/api/admin/users')]);
+    el.innerHTML = `<div class="card"><div class="table-wrap"><table><thead><tr><th>Clube</th><th>Status</th><th>Dono (conta)</th><th>Presidente (nome exibido)</th><th class="num">Saldo</th><th></th></tr></thead><tbody>
+      ${teams.map((t) => `<tr><td>${teamChip(t)}</td><td>${t.status === 'aprovado' ? '<span class="tag ok">ativo</span>' : `<span class="tag warn">${esc(t.status)}</span>`}</td>
+        <td><select data-owner="${t.id}" style="min-width:140px"><option value="">— ninguém —</option>${users.map((u) => `<option value="${u.id}" ${u.id === t.owner_id ? 'selected' : ''}>${esc(u.display_name)} (@${esc(u.username)})</option>`).join('')}</select></td>
+        <td><input data-pres="${t.id}" value="${esc(t.president || '')}" style="min-width:120px"></td>
+        <td class="num">${coin(t.balance)}</td>
+        <td style="white-space:nowrap"><label class="btn sm" style="margin:0" title="Enviar escudo">🛡️ Escudo<input type="file" accept="image/*" hidden data-logo="${t.id}"></label> <button class="btn sm gold" data-bal="${t.id}" data-name="${esc(t.name)}">± Resenhais</button> <button class="btn sm danger" data-del="${t.id}" data-name="${esc(t.name)}">Excluir</button></td></tr>`).join('')}
+      </tbody></table></div><p class="small muted">Os elencos ficam no perfil de cada time (entre como admin e use “Gerenciar”/“Admin” em cada jogador).</p></div>`;
+    el.querySelectorAll('[data-logo]').forEach((i) => bindLogoUpload(i, i.dataset.logo));
+    el.querySelectorAll('[data-owner]').forEach((s) => s.onchange = () => act(() => api(`/api/admin/teams/${s.dataset.owner}`, { body: { owner_id: s.value } }), 'Dono atualizado'));
+    el.querySelectorAll('[data-pres]').forEach((i) => i.onchange = () => act(() => api(`/api/admin/teams/${i.dataset.pres}`, { body: { president: i.value } }), 'Presidente atualizado'));
+    el.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (confirm(`Excluir ${b.dataset.name}? Os jogadores ficam sem clube.`)) act(() => api(`/api/admin/teams/${b.dataset.del}`, { method: 'DELETE' }), 'Time excluído'); });
+    el.querySelectorAll('[data-bal]').forEach((b) => b.onclick = () => {
+      openModal(`<h2>Resenhais — ${esc(b.dataset.name)}</h2><form id="bf">
+        <div class="fields"><div><label>Valor (use negativo para tirar)</label><input name="amount" type="number" required></div><div><label>Motivo</label><input name="reason" placeholder="Ex.: premiação, multa por demora"></div></div>
+        <label class="check" style="margin:12px 0"><input type="checkbox" name="announce"> Anunciar nas notícias</label>
+        <div class="row"><button class="btn primary" type="submit">Lançar</button><button type="button" class="btn ghost" data-close>Cancelar</button></div></form>`);
+      onSubmit(document.getElementById('bf'), async (d) => { await api(`/api/admin/teams/${b.dataset.bal}/balance`, { body: d }); closeModal(); toast('Lançado!'); route(); });
+    });
+  },
+
+  async jogadores(el) {
+    const [teams, players] = await Promise.all([api('/api/teams?all=1'), api('/api/admin/players/all')]);
+    const f = adminPlayersFilter;
+    const norm = (n) => String(n).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const byName = new Map();
+    players.forEach((p) => { const k = norm(p.name); byName.set(k, (byName.get(k) || 0) + 1); });
+    const isDup = (p) => byName.get(norm(p.name)) > 1;
+    const teamStats = teams.map((t) => {
+      const ps = players.filter((p) => p.team_id === t.id);
+      const gk = ps.filter((p) => p.position === 'GOL').length;
+      const alerts = [];
+      if (!ps.length) alerts.push(['Elenco vazio', 'bad']);
+      else if (ps.length < f.min) alerts.push([`Faltam ${f.min - ps.length}`, 'warn']);
+      if (ps.length && !gk) alerts.push(['Sem goleiro', 'bad']);
+      if (ps.length && ps.length < 11) alerts.push(['Não fecha 11', 'bad']);
+      if (t.status !== 'aprovado') alerts.push([t.status, '']);
+      const avg = ps.length ? (ps.reduce((s, p) => s + p.overall, 0) / ps.length).toFixed(1) : '—';
+      return { t, n: ps.length, gk, avg, alerts };
+    });
+    const free = players.filter((p) => !p.team_id);
+    const dups = players.filter(isDup);
+    const teamOpts = (sel) => `<option value="">— Sem clube —</option>${teams.map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
+    const visible = players.filter((p) => {
+      if (f.q && !norm(p.name + ' ' + (p.origin || '')).includes(norm(f.q))) return false;
+      if (f.team === 'livre' && p.team_id) return false;
+      if (f.team && f.team !== 'livre' && String(p.team_id) !== f.team) return false;
+      if (f.pos && p.position !== f.pos) return false;
+      if (f.problems && p.team_id && !isDup(p)) return false;
+      return true;
+    }).sort((a, b) => (a.team_name || '').localeCompare(b.team_name || '') || POSITIONS.indexOf(a.position) - POSITIONS.indexOf(b.position) || b.overall - a.overall);
+
+    el.innerHTML = `
+      <div class="hero-stats" style="margin:0 0 16px">
+        <div class="stat"><b>${players.length}</b><span>personagens</span></div>
+        <div class="stat" style="${free.length ? 'border-color:rgba(255,210,63,.5)' : ''}"><b>${free.length}</b><span>sem clube</span></div>
+        <div class="stat" style="${dups.length ? 'border-color:rgba(255,93,108,.5)' : ''}"><b>${dups.length}</b><span>nomes duplicados</span></div>
+        <div class="stat"><b>${teamStats.filter((x) => x.alerts.length).length}</b><span>times com alerta</span></div>
+      </div>
+      <div class="grid g2">
+        <div class="card"><div class="card-head"><h2>Conferência por time</h2>
+          <div class="row small"><label style="margin:0">Elenco mínimo</label><input id="pmin" type="number" min="1" max="40" value="${f.min}" style="width:70px"></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Clube</th><th class="num">Jog.</th><th class="num">GOL</th><th class="num">Média</th><th>Alertas</th></tr></thead><tbody>
+          ${teamStats.map((x) => `<tr style="cursor:pointer" data-ft="${x.t.id}"><td>${teamChip(x.t)}</td><td class="num"><b>${x.n}</b></td><td class="num">${x.gk}</td><td class="num">${x.avg}</td>
+            <td>${x.alerts.map(([l, c]) => `<span class="tag ${c}">${esc(l)}</span>`).join(' ') || '<span class="tag ok">OK</span>'}</td></tr>`).join('')}
+          </tbody></table></div><p class="small muted">Clique num time para filtrar a lista abaixo.</p></div>
+        <div class="card"><h2>Criar personagens direto</h2>
+          <form id="af"><div class="field"><label>Time</label><select name="team_id">${teamOpts(null)}</select></div>
+          <div class="field"><label>Um por linha: <code>Nome (POS) OVER [Obra]</code></label><textarea name="lines" placeholder="Okarun (ATA) 95 [Dandadan]\nBrimstone (PD) 94 [Valorant]\nDenji (PE) 93 [Chainsaw Man]"></textarea></div>
+          <p class="small muted">Dá pra colar a lista que o pessoal manda no grupo, tipo <code>Pick 19: Gabo Moretti (MEI) - 95</code>.</p>
+          <button class="btn primary" type="submit">Adicionar</button></form></div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><h2>Todos os personagens (${visible.length}${visible.length !== players.length ? ` de ${players.length}` : ''})</h2></div>
+        <div class="fields" style="margin-bottom:12px">
+          <div><label>Buscar</label><input id="pq" value="${esc(f.q)}" placeholder="Nome ou obra"></div>
+          <div><label>Time</label><select id="pteam"><option value="">Todos</option><option value="livre" ${f.team === 'livre' ? 'selected' : ''}>Sem clube</option>${teams.map((t) => `<option value="${t.id}" ${String(t.id) === f.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
+          <div><label>Posição</label><select id="ppos"><option value="">Todas</option>${POSITIONS.map((p) => `<option ${p === f.pos ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+        </div>
+        <label class="check" style="margin-bottom:12px"><input type="checkbox" id="pprob" ${f.problems ? 'checked' : ''}> Só com problema (sem clube ou nome duplicado)</label>
+        ${visible.length ? `<div class="table-wrap"><table><thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Clube</th><th>Alertas</th><th></th></tr></thead><tbody>
+          ${visible.map((p) => `<tr><td>${pos(p.position)}</td><td><b>${esc(p.name)}</b>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</td><td class="num">${ov(p.overall)}</td>
+            <td><select data-pt="${p.id}" style="min-width:150px">${teamOpts(p.team_id)}</select></td>
+            <td>${!p.team_id ? '<span class="tag warn">Sem clube</span> ' : ''}${isDup(p) ? '<span class="tag bad">Duplicado</span> ' : ''}${p.unlisted ? '<span class="tag">Não relac.</span> ' : ''}${p.for_sale ? '<span class="tag sale">À venda</span>' : ''}</td>
+            <td style="text-align:right"><button class="btn sm" data-pe="${p.id}">Editar</button></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="empty">Nenhum personagem com esses filtros.</div>'}
+      </div>`;
+
+    const rerender = () => adminViews.jogadores(el);
+    let deb;
+    document.getElementById('pq').oninput = (e) => { f.q = e.target.value; clearTimeout(deb); deb = setTimeout(async () => { await rerender(); const i = document.getElementById('pq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 300); };
+    document.getElementById('pteam').onchange = (e) => { f.team = e.target.value; rerender(); };
+    document.getElementById('ppos').onchange = (e) => { f.pos = e.target.value; rerender(); };
+    document.getElementById('pprob').onchange = (e) => { f.problems = e.target.checked; rerender(); };
+    document.getElementById('pmin').onchange = (e) => { f.min = Math.max(1, +e.target.value || 17); rerender(); };
+    el.querySelectorAll('[data-ft]').forEach((r) => r.onclick = (e) => { if (e.target.closest('a')) return; f.team = r.dataset.ft; f.problems = false; rerender(); });
+    el.querySelectorAll('[data-pt]').forEach((s) => s.onchange = async () => {
+      try { await api(`/api/players/${s.dataset.pt}`, { method: 'PUT', body: { team_id: s.value } }); toast('Clube atualizado'); rerender(); } catch (err) { toast(err.message, true); }
+    });
+    el.querySelectorAll('[data-pe]').forEach((b) => b.onclick = () => editPlayerModal(players.find((p) => p.id === +b.dataset.pe)));
+    onSubmit(document.getElementById('af'), async (d) => { const r = await api('/api/admin/players', { body: d }); toast(`${r.added} personagem(ns) adicionado(s)!`); rerender(); });
+  },
+
+  async partidas(el) {
+    const [teams, matches, settings] = await Promise.all([api('/api/teams'), api('/api/matches'), api('/api/settings')]);
+    const opts = teams.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    const keyOf = (m) => (m.stage === 'liga' ? (m.round ? `Rodada ${m.round}` : 'Fase de liga') : STAGES[m.stage]);
+    const groupKeys = [...new Set(matches.map(keyOf))];
+    const pendingIn = (k) => matches.filter((m) => keyOf(m) === k && !m.played).length;
+    let curKey = adminSim.key && groupKeys.includes(adminSim.key) ? adminSim.key : (groupKeys.find((k) => pendingIn(k)) || groupKeys[groupKeys.length - 1]);
+    const shown = matches.filter((m) => keyOf(m) === curKey);
+    el.innerHTML = `<div class="card" style="margin-bottom:16px"><h2>📋 Colar resultados do grupo</h2>
+        <p class="small muted">Cole aqui a(s) mensagem(ns) de resultado do WhatsApp do jeito que foram postadas (pode colar várias de uma vez). O site acha o jogo na tabela e lança placar, gols, cartões e lesões. Você confere antes de salvar.</p>
+        <textarea id="ptext" style="min-height:140px;font-family:inherit" placeholder="Brutal... o Stunamata sofreu as consequências.\n\n⚽️Rimuru 12'\n⚽️Godzilla 40'\n🟥Denji 55'\n\nGodzlima 4-0 Stunamata"></textarea>
+        <div class="row" style="margin-top:10px"><label style="margin:0">Temporada</label><input id="pseason" value="${esc(settings.season)}" style="width:90px"><button class="btn primary" id="pparse">Ler resultados</button></div>
+        <div id="ppreview"></div></div>
+      <div class="grid g2"><div class="stack">
+      <div class="card"><h2>Gerar tabela da ${esc(settings.season)}</h2><p class="small muted">Sorteia turno e returno entre todos os times ativos (${teams.length} times).</p>
+        <label class="check"><input type="checkbox" id="gsingle"> Só turno (sem returno)</label>
+        <label class="check"><input type="checkbox" id="gforce"> Substituir os jogos da fase de liga já existentes</label>
+        <div class="row" style="margin-top:10px"><button class="btn primary" id="gen">Gerar tabela</button><button class="btn" id="draw">Sortear playoffs (7º–10º)</button></div></div>
+      <div class="card"><h2>Adicionar jogo</h2><form id="mf"><div class="fields">
+        <div><label>Mandante</label><select name="home_id">${opts}</select></div><div><label>Visitante</label><select name="away_id">${opts}</select></div></div>
+        <div class="fields" style="margin-top:12px"><div><label>Fase</label><select name="stage">${Object.entries(STAGES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div><div><label>Rodada / jogo nº</label><input name="round" type="number" value="1" min="1"></div></div>
+        <button class="btn primary" type="submit" style="margin-top:12px">Adicionar</button></form></div></div>
+      <div class="card"><h2>⚡ Simular jogos</h2>
+        <p class="small muted">O motor da Liga Resenha usa as escalações salvas (overall, posição, lesionados e suspensos) e a forma do dia. Pode dar zebra.</p>
+        <label class="check"><input type="checkbox" id="slive" ${adminSim.live ? 'checked' : ''}> Transmitir ao vivo (placar escondido até o fim; todos assistem juntos)</label>
+        <div class="row" style="margin:10px 0"><label style="margin:0">Mostrar</label><select id="sround" style="width:auto">${groupKeys.map((k) => `<option value="${esc(k)}" ${k === curKey ? 'selected' : ''}>${esc(k)}${pendingIn(k) ? ` (${pendingIn(k)} pendentes)` : ' ✓'}</option>`).join('')}</select>
+          ${pendingIn(curKey) ? `<button class="btn primary" id="sall">Simular ${esc(curKey)}</button>` : ''}</div>
+        ${shown.length ? shown.map((m) => `<div class="offer">
+          <div class="row" style="flex-wrap:nowrap">${teamChip(m.home)}<span class="spacer"></span>
+            <span class="score ${m.played ? '' : 'pending'}">${m.played ? `${m.home_goals} – ${m.away_goals}` : 'x'}</span><span class="spacer"></span>${teamChip(m.away)}</div>
+          <div class="row" style="margin-top:8px">
+            ${m.live ? '<span class="tag bad">🔴 ao vivo</span>' : ''}
+            ${!m.played ? `<button class="btn sm primary" data-sim="${m.id}">⚡ Simular</button>` : ''}
+            ${m.has_sim ? `<a class="btn sm" href="#/jogo/${m.id}">▶ Assistir</a><button class="btn sm ghost" data-unsim="${m.id}">Desfazer</button>` : ''}
+            <span class="spacer"></span><button class="btn sm ghost" data-mdel="${m.id}">Excluir</button></div>
+          <details style="margin-top:6px"><summary class="small muted" style="cursor:pointer">✏️ Lançar/editar manualmente</summary>
+            <div class="row" style="margin-top:6px"><input data-hg="${m.id}" type="number" min="0" value="${m.home_goals ?? ''}" style="width:60px"> x <input data-ag="${m.id}" type="number" min="0" value="${m.away_goals ?? ''}" style="width:60px"></div>
+            <input data-hl="${m.id}" placeholder="Manchete (opcional)" value="${esc(m.headline || '')}" style="margin-top:6px">
+            <textarea data-ev="${m.id}" placeholder="⚽️ Sukuna 12'\n🟥 Shadow 32'\n🤕 Jonas 59'" style="min-height:60px;margin-top:6px">${esc(m.events || '')}</textarea>
+            <button class="btn sm primary" data-msave="${m.id}" style="margin-top:6px">Salvar</button></details></div>`).join('') : '<div class="empty">Sem jogos. Gere a tabela ou adicione jogos.</div>'}
+      </div></div>`;
+    const teamSel = (sel) => teams.map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+    const ST = { agendado: ['Jogo da tabela', 'info'], novo: ['Jogo novo', 'warn'], duplicado: ['Já lançado', ''], time_desconhecido: ['Time não reconhecido', 'bad'] };
+    document.getElementById('pparse').onclick = async () => {
+      try {
+        const season = document.getElementById('pseason').value;
+        const items = await api('/api/admin/results/parse', { body: { text: document.getElementById('ptext').value, season } });
+        const pv = document.getElementById('ppreview');
+        if (!items.length) { pv.innerHTML = '<div class="empty" style="margin-top:12px">Não achei nenhum placar no texto. O placar precisa estar numa linha tipo <code>Godzlima 4-0 Stunamata</code>.</div>'; return; }
+        pv.innerHTML = `<div style="margin-top:14px">${items.map((it, i) => `<div class="offer" data-it="${i}">
+          <div class="row"><label class="check" style="margin:0"><input type="checkbox" data-use ${it.status === 'agendado' || it.status === 'novo' ? 'checked' : ''}> Lançar</label>
+            <span class="tag ${ST[it.status][1]}">${ST[it.status][0]}${it.match_id && it.round ? ` · R${it.round}` : ''}</span><span class="spacer"></span>
+            <select data-stage style="width:auto">${Object.entries(STAGES).map(([k, v]) => `<option value="${k}" ${k === it.stage ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+          <div class="row" style="margin-top:8px;flex-wrap:nowrap">
+            <select data-home style="min-width:0">${it.home ? '' : `<option value="">? ${esc(it.raw_home)}</option>`}${teamSel(it.home?.id)}</select>
+            <input data-hg type="number" min="0" value="${it.home_goals}" style="width:56px"> x <input data-ag type="number" min="0" value="${it.away_goals}" style="width:56px">
+            <select data-away style="min-width:0">${it.away ? '' : `<option value="">? ${esc(it.raw_away)}</option>`}${teamSel(it.away?.id)}</select></div>
+          ${it.headline ? `<div class="small" style="margin-top:6px"><b>${esc(it.headline)}</b></div>` : ''}
+          ${it.events ? `<div class="small muted" style="white-space:pre-line;margin-top:4px">${esc(it.events)}</div>` : ''}
+        </div>`).join('')}
+        <button class="btn primary" id="pimport" style="margin-top:12px">Salvar resultados marcados</button></div>`;
+        document.getElementById('pimport').onclick = () => {
+          const out = [...pv.querySelectorAll('[data-it]')].filter((d) => d.querySelector('[data-use]').checked).map((d) => {
+            const it = items[+d.dataset.it];
+            return { match_id: it.status === 'agendado' ? it.match_id : null, home_id: d.querySelector('[data-home]').value, away_id: d.querySelector('[data-away]').value,
+              home_goals: d.querySelector('[data-hg]').value, away_goals: d.querySelector('[data-ag]').value, stage: d.querySelector('[data-stage]').value,
+              round: it.round, headline: it.headline, events: it.events };
+          });
+          if (!out.length) { toast('Marque pelo menos um jogo.', true); return; }
+          act(async () => { const r = await api('/api/admin/results/import', { body: { items: out, season } }); toast(`${r.saved} resultado(s) salvo(s)!`); });
+        };
+      } catch (err) { toast(err.message, true); }
+    };
+    document.getElementById('slive').onchange = (e) => { adminSim.live = e.target.checked; };
+    document.getElementById('sround').onchange = (e) => { adminSim.key = e.target.value; route(); };
+    const sall = document.getElementById('sall');
+    if (sall) sall.onclick = () => {
+      const ms = shown.filter((m) => !m.played);
+      const m0 = ms[0];
+      if (!confirm(`Simular ${ms.length} jogo(s) de ${curKey}${adminSim.live ? ' AO VIVO' : ''}?`)) return;
+      act(async () => {
+        const r = await api('/api/admin/rounds/simulate', { body: { round: m0.stage === 'liga' ? m0.round : null, stage: m0.stage, live: adminSim.live } });
+        const errs = r.results.filter((x) => x.error);
+        toast(errs.length ? `Simulados ${r.results.length - errs.length}. Erro: ${errs[0].error}` : `${r.results.length} jogo(s) simulado(s)!`, !!errs.length);
+      });
+    };
+    el.querySelectorAll('[data-sim]').forEach((b) => b.onclick = () => act(async () => {
+      await api(`/api/admin/matches/${b.dataset.sim}/simulate`, { body: { live: adminSim.live } });
+      location.hash = `#/jogo/${b.dataset.sim}`;
+    }));
+    el.querySelectorAll('[data-unsim]').forEach((b) => b.onclick = () => { if (confirm('Desfazer o resultado? Lesões e suspensões geradas nele também são desfeitas.')) act(() => api(`/api/admin/matches/${b.dataset.unsim}/unsimulate`, { method: 'POST' }), 'Resultado desfeito'); });
+    document.getElementById('gen').onclick = () => act(() => api('/api/admin/matches/generate', { body: { single: document.getElementById('gsingle').checked, force: document.getElementById('gforce').checked } }), 'Tabela gerada!');
+    document.getElementById('draw').onclick = () => { if (confirm('Sortear os confrontos dos playoffs com a classificação atual?')) act(() => api('/api/admin/playoffs/draw', { method: 'POST' }), 'Playoffs sorteados!'); };
+    onSubmit(document.getElementById('mf'), async (d) => { await api('/api/admin/matches', { body: d }); toast('Jogo adicionado'); route(); });
+    el.querySelectorAll('[data-msave]').forEach((b) => b.onclick = () => {
+      const id = b.dataset.msave; const g = (k) => el.querySelector(`[data-${k}="${id}"]`).value;
+      act(() => api(`/api/admin/matches/${id}`, { method: 'PUT', body: { home_goals: g('hg'), away_goals: g('ag'), headline: g('hl'), events: g('ev') } }), 'Resultado salvo!');
+    });
+    el.querySelectorAll('[data-mdel]').forEach((b) => b.onclick = () => { if (confirm('Excluir jogo?')) act(() => api(`/api/admin/matches/${b.dataset.mdel}`, { method: 'DELETE' }), 'Excluído'); });
+  },
+
+  async noticias(el) {
+    const d = await api('/api/overview');
+    el.innerHTML = `<div class="grid g2"><div class="card"><h2>Publicar notícia</h2><form id="nf">
+      <div class="field"><label>Tipo</label><select name="kind"><option value="info">Geral</option><option value="mercado">Mercado</option><option value="resultado">Resultado</option><option value="transferencia">Transferência</option></select></div>
+      <div class="field"><label>Texto</label><textarea name="text" style="font-family:inherit" placeholder="ALERTA DE RESENHA 🚨"></textarea></div>
+      <button class="btn primary" type="submit">Publicar</button></form></div>
+      <div class="card"><h2>Recentes</h2><ul class="feed">${d.news.map((n) => `<li><span class="k ${esc(n.kind)}"></span><div style="flex:1">${esc(n.text)}<br><time>${fmtDate(n.created_at)}</time></div><button class="btn sm ghost" data-nd="${n.id}">✕</button></li>`).join('')}</ul></div></div>`;
+    onSubmit(document.getElementById('nf'), async (f) => { await api('/api/admin/news', { body: f }); toast('Publicado!'); route(); });
+    el.querySelectorAll('[data-nd]').forEach((b) => b.onclick = () => act(() => api(`/api/admin/news/${b.dataset.nd}`, { method: 'DELETE' })));
+  },
+
+  async temporadas(el) {
+    const [seasons, teams] = await Promise.all([api('/api/seasons'), api('/api/teams')]);
+    const sel = (name, v) => `<select name="${name}"><option value="">—</option>${teams.map((t) => `<option ${t.name === v ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}${v && !teams.some((t) => t.name === v) ? `<option selected>${esc(v)}</option>` : ''}</select>`;
+    el.innerHTML = `<div class="card"><h2>Finais e sedes</h2>${seasons.map((s) => `<form class="fields" data-ed="${esc(s.edition)}" style="padding:10px 0;border-bottom:1px solid var(--line);align-items:end">
+      <div><label>Edição</label><b>${esc(s.edition)}</b></div><div><label>Campeão</label>${sel('champion', s.champion)}</div><div><label>Vice</label>${sel('runner_up', s.runner_up)}</div>
+      <div><label>Sede da final</label><input name="host" value="${esc(s.host || '')}"></div><div><button class="btn sm primary" type="submit">Salvar</button></div></form>`).join('')}
+      <form class="row" id="newS" style="margin-top:14px"><input name="edition" placeholder="Nova edição (ex.: LR10)" style="max-width:220px"><button class="btn" type="submit">Adicionar edição</button></form></div>`;
+    el.querySelectorAll('[data-ed]').forEach((f) => onSubmit(f, async (d) => { await api(`/api/admin/seasons/${encodeURIComponent(f.dataset.ed)}`, { method: 'PUT', body: d }); toast('Salvo!'); }));
+    onSubmit(document.getElementById('newS'), async (d) => { await api(`/api/admin/seasons/${encodeURIComponent(d.edition)}`, { method: 'PUT', body: {} }); route(); });
+  },
+
+  async usuarios(el) {
+    const users = await api('/api/admin/users');
+    el.innerHTML = `<div class="card"><div class="table-wrap"><table><thead><tr><th>Nome</th><th>Usuário</th><th>Time</th><th>Admin</th><th></th></tr></thead><tbody>
+      ${users.map((u) => `<tr><td>${esc(u.display_name)}</td><td class="muted">@${esc(u.username)}</td><td>${esc(u.team_name || '—')}</td>
+      <td><input type="checkbox" data-adm="${u.id}" ${u.is_admin ? 'checked' : ''}></td><td><button class="btn sm" data-pw="${u.id}">Redefinir senha</button></td></tr>`).join('')}</tbody></table></div></div>`;
+    el.querySelectorAll('[data-adm]').forEach((c) => c.onchange = () => act(() => api(`/api/admin/users/${c.dataset.adm}`, { body: { is_admin: c.checked } }), 'Atualizado'));
+    el.querySelectorAll('[data-pw]').forEach((b) => b.onclick = () => { const p = prompt('Nova senha (mín. 6):'); if (p) act(() => api(`/api/admin/users/${b.dataset.pw}`, { body: { password: p } }), 'Senha redefinida'); });
+  },
+
+  async config(el) {
+    const s = await api('/api/admin/settings');
+    el.innerHTML = `<div class="card" style="max-width:640px"><form id="sf">
+      <div class="fields"><div><label>Temporada atual</label><input name="season" value="${esc(s.season)}"></div><div><label>Início da temporada</label><input type="date" name="season_start" value="${esc(s.season_start || '')}"></div></div>
+      <div class="fields" style="margin-top:12px"><div><label>Mercado aberto até</label><input type="date" name="market_deadline" value="${esc(s.market_deadline || '')}"></div><div><label>Saldo inicial de times novos</label><input type="number" name="initial_balance" value="${esc(s.initial_balance || 50)}"></div></div>
+      <div class="stack" style="margin:16px 0">
+        <label class="check"><input type="checkbox" id="mo" ${s.market_open === '1' ? 'checked' : ''}> Mercado de transferências aberto</label>
+        <label class="check"><input type="checkbox" id="tna" ${s.transfer_needs_admin === '1' ? 'checked' : ''}> Transferências precisam da homologação do admin</label>
+      </div>
+      <h3>Simulação das partidas</h3>
+      <div class="field"><label>Vantagem de jogar em casa</label>
+        <select name="home_advantage">${[['0', 'Nenhuma (campo neutro)'], ['0.3', 'Leve (padrão)'], ['0.6', 'Média'], ['1', 'Forte']].map(([v, l]) => `<option value="${v}" ${String(s.home_advantage ?? '0.3') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <p class="small muted" style="margin-top:-4px">Entre dois times iguais: nenhuma ≈ 37% casa / 25% empate / 37% fora · leve ≈ 41% / 25% / 34% · média ≈ 45% / 25% / 30% · forte ≈ 50% / 24% / 26%.</p>
+      <div class="stack" style="margin:12px 0 16px">
+        <label class="check"><input type="checkbox" id="nfin" ${s.neutral_final !== '0' ? 'checked' : ''}> Final em campo neutro (sem vantagem para o mandante)</label>
+      </div><button class="btn primary" type="submit">Salvar</button></form></div>`;
+    onSubmit(document.getElementById('sf'), async (d) => {
+      await api('/api/admin/settings', { body: { ...d, market_open: document.getElementById('mo').checked ? '1' : '0', transfer_needs_admin: document.getElementById('tna').checked ? '1' : '0', neutral_final: document.getElementById('nfin').checked ? '1' : '0' } });
+      toast('Configurações salvas!');
+    });
+  },
+};
+
+// ---------- start ----------
+(async () => {
+  try { state.settings = await api('/api/settings'); await refreshMe(); } catch (e) { /* segue */ }
+  route();
+})();

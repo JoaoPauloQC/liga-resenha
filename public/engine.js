@@ -1,0 +1,371 @@
+// Motor de partidas da Liga Resenha (usado no servidor para simular e no navegador para transmitir).
+// Determinístico: mesma semente + mesmas escalações = mesma partida.
+(function (root) {
+  // ---------- aleatoriedade com semente ----------
+  function rng(seed) {
+    let a = seed >>> 0;
+    const next = () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const r = {
+      next,
+      chance: (p) => next() < p,
+      int: (lo, hi) => lo + Math.floor(next() * (hi - lo + 1)),
+      pick: (arr) => arr[Math.floor(next() * arr.length)],
+      normal: () => { let u = 0, v = 0; while (!u) u = next(); while (!v) v = next(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); },
+      weighted: (items, w) => {
+        const ws = items.map(w); const tot = ws.reduce((s, x) => s + x, 0);
+        let x = next() * tot;
+        for (let i = 0; i < items.length; i++) { x -= ws[i]; if (x <= 0) return items[i]; }
+        return items[items.length - 1];
+      },
+    };
+    return r;
+  }
+  const logistic = (x) => 1 / (1 + Math.exp(-x));
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+  // ---------- posições ----------
+  const GROUP = { GOL: 'G', ZAG: 'D', LD: 'D', LE: 'D', VOL: 'M', MC: 'M', MEI: 'M', MD: 'M', ME: 'M', PD: 'A', PE: 'A', ATA: 'A' };
+  const NEAR = { LD: ['ZAG', 'MD', 'VOL'], LE: ['ZAG', 'ME', 'VOL'], ZAG: ['LD', 'LE', 'VOL'], VOL: ['MC', 'ZAG'], MC: ['VOL', 'MEI'], MEI: ['MC', 'ATA', 'PD', 'PE'],
+    MD: ['PD', 'LD', 'MC'], ME: ['PE', 'LE', 'MC'], PD: ['PE', 'MD', 'ATA', 'MEI'], PE: ['PD', 'ME', 'ATA', 'MEI'], ATA: ['PD', 'PE', 'MEI'] };
+  // overall efetivo do jogador numa função do campo
+  function effective(p, slotPos) {
+    if (!slotPos || p.position === slotPos) return p.overall;
+    if (slotPos === 'GOL') return p.overall - 24;          // linha no gol: o "sem goleiro"
+    if (p.position === 'GOL') return p.overall - 16;       // goleiro na linha
+    if ((NEAR[slotPos] || []).includes(p.position)) return p.overall - 1.5;
+    if (GROUP[p.position] === GROUP[slotPos]) return p.overall - 2.5;
+    return p.overall - 4.5;
+  }
+  // peso de cada função para finalizar / dar assistência / cometer falta
+  const SHOOT = { ATA: 5, PE: 3.4, PD: 3.4, MEI: 2.6, ME: 1.6, MD: 1.6, MC: 1.3, VOL: 0.6, LD: 0.5, LE: 0.5, ZAG: 0.55, GOL: 0.01 };
+  const ASSIST = { MEI: 4, PE: 3, PD: 3, MC: 2.6, ME: 2.4, MD: 2.4, ATA: 1.8, LD: 1.4, LE: 1.4, VOL: 1.1, ZAG: 0.4, GOL: 0.1 };
+  const FOUL = { ZAG: 3, VOL: 3, LD: 2, LE: 2, MC: 1.6, MD: 1, ME: 1, MEI: 0.8, PD: 0.8, PE: 0.8, ATA: 0.9, GOL: 0.2 };
+
+  // ---------- narração ----------
+  const T = {
+    kickoff: ['Bola rolando! Começa {home} x {away}.', 'Apita o árbitro e a bola rola: {home} x {away}!', 'Tudo pronto, começa o jogo: {home} x {away}.'],
+    build: ['{team} troca passes com paciência no meio-campo.', '{p} tenta a jogada individual, mas a defesa corta.', '{team} pressiona a saída de bola.',
+      '{p} lança longo, a bola sai pela linha de fundo.', 'Jogo truncado, muita disputa no meio.', '{p} recupera a bola e o {team} sobe.',
+      '{team} gira a bola de um lado pro outro procurando espaço.', '{p} tenta o passe em profundidade, mas a zaga intercepta.'],
+    offTarget: ['{p} arrisca de longe... pra fora!', '{p} cabeceia por cima do travessão.', '{p} bate cruzado e a bola passa raspando a trave!', '{p} finaliza, mas pega mal na bola. Tiro de meta.', '{p} chuta mascado, sem perigo.'],
+    blocked: ['{p} chuta e a zaga bloqueia!', 'A defesa trava o chute de {p} na hora certa.'],
+    saved: ['{p} bate firme, mas {gk} segura.', '{gk} defende o chute de {p} sem dar rebote.', '{p} finaliza no canto e {gk} espalma para escanteio.'],
+    bigSave: ['DEFESAÇA DE {GK}! {p} soltou a bomba e o goleiro voou!', 'QUE DEFESA! {gk} salva o {defteam} no chute à queima-roupa de {p}!', '{gk} FAZ MILAGRE! {p} já comemorava!'],
+    woodwork: ['NA TRAVE! {p} acerta o poste e a bola não entra!', 'NO TRAVESSÃO! O chute de {p} explode no travessão!'],
+    miss: ['INACREDITÁVEL! {p} perde gol feito, cara a cara com {gk}!', 'COMO NÃO ENTROU?! {p} chuta em cima de {gk} com o gol aberto!', '{p} tinha tudo pra marcar e manda pra fora! Que chance!'],
+    goal: ['GOOOOOOL DO {TEAM}! {p}{assist}!', 'É GOL! {p} balança a rede pro {team}{assist}!', 'GOOOOL! {p} não perdoa{assist}! Explode a torcida do {team}!', 'GOLAÇO! {p} acerta um chute indefensável{assist}!'],
+    goalLate: ['NO APAGAR DAS LUZES! GOOOOL DO {TEAM}! {p}{assist}!', 'AOS {min}, GOOOOOL! {p} marca pro {team}{assist}!'],
+    ownGoal: ['GOL CONTRA! {p} desvia pro próprio gol e o {team} agradece!', 'Que azar! {p} tenta cortar e manda contra a própria meta!'],
+    penaltyAward: ['PÊNALTI! {f} derruba {p} dentro da área!', 'PÊNALTI PARA O {TEAM}! {f} chega atrasado em {p}!'],
+    penGoal: ['{p} bate... GOOOOL! Converte o pênalti!', '{p} desloca {gk} e marca de pênalti!'],
+    penSaved: ['{p} bate... {GK} DEFENDE O PÊNALTI!', 'PEGOU! {gk} adivinha o canto e para a cobrança de {p}!'],
+    penMiss: ['{p} bate... PRA FORA! Desperdiça o pênalti!'],
+    yellow: ['Cartão amarelo para {p}, que chegou forte.', '{p} leva amarelo por falta dura.', 'Amarelo para {p}, que reclamou demais.'],
+    secondYellow: ['SEGUNDO AMARELO! {p} está EXPULSO! O {team} fica com um a menos!'],
+    red: ['VERMELHO DIRETO! {p} entra com tudo e é expulso!', 'EXPULSO! {p} perde a cabeça e recebe o vermelho!'],
+    injury: ['{p} sente a lesão e não tem condições de continuar.', '{p} cai no gramado sentindo dores... vai ter que sair.'],
+    injuryNoSub: ['{p} se machuca, mas o {team} não tem mais substituições. Fica com um a menos.'],
+    sub: ['Substituição no {team}: sai {out}, entra {in}.'],
+    half: ['Fim do primeiro tempo: {home} {h} x {a} {away}.'],
+    second: ['Começa o segundo tempo!'],
+    added: ['Placa levantada: mais {n} minutos de acréscimo.'],
+    end: ['FIM DE JOGO! {home} {h} x {a} {away}.'],
+    shootout: ['Empate no agregado! A decisão vai para os pênaltis!'],
+  };
+  const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => (v[k] ?? ''));
+
+  // ---------- montagem dos times ----------
+  function prepTeam(t, side) {
+    const starters = t.players.slice(0, 11).map((p) => ({ ...p, slot: p.slotPos || p.position }));
+    // sem goleiro escalado? o pior da linha vai pro gol
+    if (!starters.some((p) => p.slot === 'GOL') && starters.length) {
+      const worst = starters.slice().sort((a, b) => a.overall - b.overall)[0];
+      worst.slot = 'GOL';
+    }
+    starters.forEach((p) => { p.eff = effective(p, p.slot); p.yc = 0; p.on = true; p.rating = 6.5; p.goals = 0; p.assists = 0; p.saves = 0; });
+    const bench = (t.bench || []).map((p) => ({ ...p, slot: p.position, eff: p.overall, yc: 0, on: false, rating: 6.5, goals: 0, assists: 0, saves: 0 }));
+    return { side, name: t.name, short: t.short || t.name, field: starters, bench, used: [], subs: 0, reds: 0, form: 0, all: [...starters, ...bench] };
+  }
+  function lines(team) {
+    const f = team.field.filter((p) => p.on);
+    const avg = (arr, def) => (arr.length ? arr.reduce((s, x) => s + x[1] * x[0].eff, 0) / arr.reduce((s, x) => s + x[1], 0) : def);
+    const base = f.length ? f.reduce((s, p) => s + p.eff, 0) / f.length : 80;
+    const w = (p, map) => map[GROUP[p.slot]] || 0;
+    const att = avg(f.map((p) => [p, w(p, { A: 1, M: p.slot === 'MEI' ? 0.7 : 0.25 })]).filter((x) => x[1]), base);
+    const mid = avg(f.map((p) => [p, w(p, { M: 1, A: 0.3, D: p.slot === 'VOL' ? 0.6 : 0.2 })]).filter((x) => x[1]), base);
+    const def = avg(f.map((p) => [p, w(p, { D: 1, M: p.slot === 'VOL' ? 0.8 : 0.2 })]).filter((x) => x[1]), base);
+    const gkP = f.find((p) => p.slot === 'GOL');
+    const missing = 11 - f.length; // expulsões/lesões sem reposição
+    const pen = missing * 1.8;
+    return { att: att + team.form - pen, mid: mid + team.form - pen, def: def + team.form - pen, gk: gkP ? gkP.eff + team.form * 0.5 : 60, gkP };
+  }
+
+  // ---------- simulação ----------
+  function simulate(opts) {
+    const R = rng(opts.seed || 1);
+    const H = prepTeam(opts.home, 'home'), A = prepTeam(opts.away, 'away');
+    const teams = { home: H, away: A };
+    // forma do dia: o que permite zebra. Desvio ~1 ponto de overall.
+    H.form = R.normal() * 1.25 + (opts.homeAdvantage ?? 0.3);
+    A.form = R.normal() * 1.25;
+    const score = { home: 0, away: 0 };
+    const stats = { home: { shots: 0, onTarget: 0, poss: 0, corners: 0, fouls: 0, yellows: 0, reds: 0, saves: 0 }, away: { shots: 0, onTarget: 0, poss: 0, corners: 0, fouls: 0, yellows: 0, reds: 0, saves: 0 } };
+    const events = [];
+    const injuries = [], suspensions = [];
+    let momentum = 0; // -1..1 (positivo = mandante)
+    const fmtMin = (m, add) => (add ? `${m}+${add}'` : `${m}'`);
+    const push = (e) => { events.push({ ...e, score: [score.home, score.away] }); };
+    const vars = () => ({ home: H.name, away: A.name, h: score.home, a: score.away });
+    const other = (s) => (s === 'home' ? 'away' : 'home');
+
+    const onField = (t) => t.field.filter((p) => p.on);
+    const pickShooter = (t) => R.weighted(onField(t), (p) => (SHOOT[p.slot] || 1) * Math.exp((p.eff - 92) * 0.12));
+    const pickAssist = (t, shooter) => { const c = onField(t).filter((p) => p !== shooter); return c.length ? R.weighted(c, (p) => (ASSIST[p.slot] || 1) * Math.exp((p.eff - 92) * 0.1)) : null; };
+    const pickFouler = (t) => R.weighted(onField(t), (p) => (FOUL[p.slot] || 1) * (p.yc ? 0.45 : 1)); // amarelado se cuida
+
+    function doSub(t, out, minute, add, reason) {
+      if (t.subs >= 5) return null;
+      const avail = t.bench.filter((p) => !t.used.includes(p));
+      if (!avail.length) return null;
+      const want = out.slot;
+      const inn = avail.slice().sort((a, b) => effective(b, want) - effective(a, want))[0];
+      t.used.push(inn); t.subs++;
+      out.on = false; out.subbedOff = minute;
+      inn.on = true; inn.slot = want; inn.eff = effective(inn, want); inn.subbedOn = minute;
+      t.field.push(inn);
+      push({ min: minute, add, side: t.side, type: 'sub', text: fill(R.pick(T.sub), { team: t.name, out: out.name, in: inn.name }), out: out.name, in: inn.name, reason });
+      return inn;
+    }
+
+    function goal(att, defT, shooter, assist, minute, add, kind) {
+      score[att.side]++;
+      shooter.goals++; shooter.rating += 1.1;
+      if (assist) { assist.assists++; assist.rating += 0.6; }
+      const gk = lines(defT).gkP; if (gk) gk.rating -= 0.35;
+      onField(defT).filter((p) => GROUP[p.slot] === 'D').forEach((p) => { p.rating -= 0.1; });
+      momentum += att.side === 'home' ? 0.25 : -0.25;
+      const late = minute >= 85;
+      const pool = kind === 'pen' ? T.penGoal : late && R.chance(0.6) ? T.goalLate : T.goal;
+      push({ min: minute, add, side: att.side, type: 'goal', important: true, player: shooter.name, assist: assist?.name, pen: kind === 'pen',
+        text: fill(R.pick(pool), { TEAM: att.name.toUpperCase(), team: att.name, p: shooter.name, gk: gk?.name || 'o goleiro', min: fmtMin(minute, add), assist: assist ? `, assistência de ${assist.name}` : '' }) });
+    }
+
+    function card(t, p, minute, add, straight) {
+      const s = stats[t.side];
+      if (straight || p.yc === 1) {
+        p.on = false; p.sentOff = minute; t.reds++; s.reds++; p.rating -= 2;
+        if (!straight) { p.yc = 2; s.yellows++; }
+        suspensions.push({ id: p.id, name: p.name, side: t.side, matches: straight && R.chance(0.3) ? 2 : 1 });
+        momentum += t.side === 'home' ? -0.2 : 0.2;
+        push({ min: minute, add, side: t.side, type: 'red', important: true, player: p.name,
+          text: fill(R.pick(straight ? T.red : T.secondYellow), { p: p.name, team: t.name }) });
+      } else {
+        p.yc = 1; s.yellows++; p.rating -= 0.3;
+        push({ min: minute, add, side: t.side, type: 'yellow', player: p.name, text: fill(R.pick(T.yellow), { p: p.name }) });
+      }
+    }
+
+    function attack(att, minute, add) {
+      const defT = teams[other(att.side)];
+      const La = lines(att), Ld = lines(defT);
+      const losing = score[att.side] < score[defT.side];
+      const urgency = minute > 60 && losing ? 0.35 : 0;
+      // chegar com perigo depende do ataque contra a defesa
+      const danger = logistic(-0.25 + 0.16 * (La.att - Ld.def) + urgency * 0.5);
+      if (!R.chance(danger)) {
+        if (R.chance(0.16)) push({ min: minute, add, side: att.side, type: 'info', text: fill(R.pick(T.build), { team: att.name, p: pickShooter(att).name }) });
+        return;
+      }
+      // pênalti
+      if (R.chance(0.022)) {
+        const victim = pickShooter(att), fouler = pickFouler(defT);
+        stats[defT.side].fouls++;
+        push({ min: minute, add, side: att.side, type: 'penalty', important: true, text: fill(R.pick(T.penaltyAward), { TEAM: att.name.toUpperCase(), f: fouler.name, p: victim.name }) });
+        if (R.chance(0.18)) card(defT, fouler, minute, add, R.chance(0.15));
+        const taker = onField(att).slice().sort((a, b) => (SHOOT[b.slot] * b.eff) - (SHOOT[a.slot] * a.eff))[0];
+        const gk = lines(defT).gkP;
+        stats[att.side].shots++;
+        const pGoal = clamp(0.78 + 0.02 * (taker.eff - (gk ? gk.eff : 60)), 0.6, 0.95);
+        if (R.chance(pGoal)) { stats[att.side].onTarget++; goal(att, defT, taker, null, minute, add, 'pen'); }
+        else if (gk && R.chance(0.7)) { stats[att.side].onTarget++; stats[defT.side].saves++; gk.saves++; gk.rating += 0.8; taker.rating -= 0.5;
+          push({ min: minute, add, side: defT.side, type: 'penSave', important: true, text: fill(R.pick(T.penSaved), { p: taker.name, gk: gk.name, GK: gk.name.toUpperCase() }) }); }
+        else { taker.rating -= 0.6; push({ min: minute, add, side: att.side, type: 'penMiss', important: true, text: fill(R.pick(T.penMiss), { p: taker.name }) }); }
+        return;
+      }
+      const shooter = pickShooter(att);
+      const assist = R.chance(0.72) ? pickAssist(att, shooter) : null;
+      const big = R.chance(0.17 + urgency * 0.1);
+      stats[att.side].shots++;
+      if (!big && R.chance(0.22)) { push({ min: minute, add, side: att.side, type: 'shot', text: fill(R.pick(T.blocked), { p: shooter.name }) }); return; }
+      const onTarget = R.chance(big ? 0.58 : 0.4);
+      const gk = Ld.gkP;
+      const gkEff = Ld.gk;
+      if (!onTarget) {
+        if (R.chance(0.08)) { push({ min: minute, add, side: att.side, type: 'woodwork', important: true, text: fill(R.pick(T.woodwork), { p: shooter.name }) }); return; }
+        if (big) { shooter.rating -= 0.35; push({ min: minute, add, side: att.side, type: 'miss', important: true, text: fill(R.pick(T.miss), { p: shooter.name, gk: gk?.name || 'o goleiro' }) }); }
+        else if (R.chance(0.5)) push({ min: minute, add, side: att.side, type: 'shot', text: fill(R.pick(T.offTarget), { p: shooter.name }) });
+        return;
+      }
+      stats[att.side].onTarget++;
+      if (R.chance(0.012)) { // gol contra raro
+        const og = R.pick(onField(defT).filter((p) => GROUP[p.slot] === 'D') .concat(onField(defT)).slice(0, 6));
+        score[att.side]++; og.rating -= 0.8;
+        push({ min: minute, add, side: att.side, type: 'goal', own: true, important: true, player: og.name, text: fill(R.pick(T.ownGoal), { p: og.name, team: att.name }) });
+        return;
+      }
+      const pGoal = clamp((big ? 0.56 : 0.31) * Math.exp(0.075 * (shooter.eff + att.form - gkEff)), 0.08, 0.85);
+      if (R.chance(pGoal)) { goal(att, defT, shooter, assist, minute, add); return; }
+      stats[defT.side].saves++;
+      if (gk) { gk.saves++; gk.rating += big ? 0.45 : 0.15; }
+      if (R.chance(0.35)) stats[att.side].corners++;
+      const v = { p: shooter.name, gk: gk?.name || 'o zagueiro', GK: (gk?.name || 'o zagueiro').toUpperCase(), defteam: defT.name };
+      if (big) push({ min: minute, add, side: att.side, type: 'save', important: true, text: fill(R.pick(T.bigSave), v) });
+      else push({ min: minute, add, side: att.side, type: 'save', text: fill(R.pick(T.saved), v) });
+    }
+
+    function minuteTick(minute, add) {
+      // posse
+      const LH = lines(H), LA = lines(A);
+      const pHome = clamp(logistic(0.2 * (LH.mid - LA.mid) + momentum * 0.4 + (minute > 60 ? (score.away - score.home) * 0.12 : 0)), 0.2, 0.8);
+      stats.home.poss += pHome; stats.away.poss += 1 - pHome;
+      momentum = clamp(momentum * 0.93 + R.normal() * 0.05, -1, 1);
+      // ataques (jogo mais aberto no fim quando alguém está perdendo)
+      const open = minute > 70 && score.home !== score.away ? 0.06 : 0;
+      if (R.chance(0.36 + open)) attack(R.chance(pHome) ? H : A, minute, add);
+      // faltas e cartões
+      for (const t of [H, A]) {
+        if (R.chance(0.13)) {
+          stats[t.side].fouls++;
+          const f = pickFouler(t);
+          if (R.chance(f.yc ? 0.07 : 0.12)) card(t, f, minute, add, R.chance(0.015));
+        }
+        // lesões
+        if (R.chance(0.0022)) {
+          const p = R.pick(onField(t).filter((x) => x.slot !== 'GOL').concat(onField(t)).slice(0, 10));
+          if (p) {
+            p.injured = true; p.rating -= 0.2;
+            injuries.push({ id: p.id, name: p.name, side: t.side, matches: R.int(1, 4) });
+            push({ min: minute, add, side: t.side, type: 'injury', player: p.name, text: fill(R.pick(T.injury), { p: p.name }) });
+            if (!doSub(t, p, minute, add, 'lesão')) { p.on = false; push({ min: minute, add, side: t.side, type: 'info', text: fill(T.injuryNoSub[0], { p: p.name, team: t.name }) }); }
+          }
+        }
+      }
+      // substituições táticas entre 58' e 80'
+      if (!add && minute >= 58 && minute <= 80) {
+        for (const t of [H, A]) {
+          if (t.subs >= 3 || !R.chance(0.09)) continue;
+          const avail = t.bench.filter((p) => !t.used.includes(p));
+          if (!avail.length) continue;
+          const candidates = onField(t).filter((p) => p.slot !== 'GOL' && !p.subbedOn);
+          if (!candidates.length) continue;
+          const out = candidates.sort((a, b) => (a.rating + a.eff / 40) - (b.rating + b.eff / 40))[0];
+          const best = avail.slice().sort((a, b) => effective(b, out.slot) - effective(a, out.slot))[0];
+          if (effective(best, out.slot) >= out.eff - 1.5 || (score[t.side] < score[other(t.side)] && GROUP[best.position] === 'A')) doSub(t, out, minute, add, 'tática');
+        }
+      }
+    }
+
+    push({ min: 0, type: 'kickoff', text: fill(R.pick(T.kickoff), vars()) });
+    const add1 = R.int(1, 4), add2 = R.int(2, 6);
+    for (let m = 1; m <= 45; m++) minuteTick(m);
+    push({ min: 45, type: 'added', text: fill(T.added[0], { n: add1 }) });
+    for (let a = 1; a <= add1; a++) minuteTick(45, a);
+    push({ min: 45, add: add1, type: 'half', important: true, text: fill(T.half[0], vars()) });
+    push({ min: 46, type: 'second', text: T.second[0] });
+    for (let m = 46; m <= 90; m++) minuteTick(m);
+    push({ min: 90, type: 'added', text: fill(T.added[0], { n: add2 }) });
+    for (let a = 1; a <= add2; a++) minuteTick(90, a);
+    push({ min: 90, add: add2, type: 'end', important: true, text: fill(T.end[0], vars()) });
+
+    // pênaltis (jogo que precisa de vencedor)
+    let shootout = null;
+    const agg = opts.aggregate || { home: 0, away: 0 };
+    if (opts.needsWinner && score.home + agg.home === score.away + agg.away) {
+      push({ min: 90, add: add2, type: 'shootoutStart', important: true, text: T.shootout[0] });
+      shootout = { home: 0, away: 0, kicks: [] };
+      const takers = (t) => onField(t).slice().sort((a, b) => (b.slot === 'GOL') - (a.slot === 'GOL') || b.eff - a.eff).reverse();
+      const order = { home: takers(H), away: takers(A) };
+      const gks = { home: lines(H).gkP, away: lines(A).gkP };
+      const taken = { home: 0, away: 0 };
+      let done = false;
+      for (let round = 0; round < 30 && !done; round++) {
+        for (const side of ['home', 'away']) {
+          const t = order[side]; const p = t[round % t.length]; const gk = gks[other(side)];
+          const ok = R.chance(clamp(0.76 + 0.015 * (p.eff - (gk ? gk.eff : 60)), 0.55, 0.92));
+          taken[side]++;
+          if (ok) shootout[side]++;
+          shootout.kicks.push({ side, name: p.name, ok });
+          push({ min: 120, type: ok ? 'shootGoal' : 'shootMiss', side, important: true,
+            text: `${p.name} ${ok ? 'converte!' : (gk && R.chance(0.6) ? `para em ${gk.name}!` : 'manda pra fora!')} (${H.short} ${shootout.home} x ${shootout.away} ${A.short})` });
+          if (round < 5) { // série regular: acaba quando não dá mais para alcançar
+            const remH = 5 - taken.home, remA = 5 - taken.away;
+            if (shootout.home > shootout.away + remA || shootout.away > shootout.home + remH) { done = true; break; }
+          }
+        }
+        if (!done && round >= 4 && shootout.home !== shootout.away) done = true; // alternadas
+      }
+      push({ min: 120, type: 'shootoutEnd', important: true, text: `${shootout.home > shootout.away ? H.name : A.name} vence nos pênaltis: ${shootout.home} x ${shootout.away}!` });
+    }
+
+    // notas e craque do jogo
+    const res = score.home > score.away ? 'home' : score.home < score.away ? 'away' : null;
+    const everyone = [...H.all, ...A.all].filter((p) => p.on || p.subbedOff != null || p.sentOff != null || p.subbedOn != null || p.injured);
+    for (const p of everyone) {
+      const side = H.all.includes(p) ? 'home' : 'away';
+      if (res === side) p.rating += 0.3; else if (res) p.rating -= 0.2;
+      const conceded = score[other(side)];
+      if (p.slot === 'GOL' && conceded === 0) p.rating += 0.6;
+      p.rating = Math.round(clamp(p.rating + (p.eff - 92) * 0.04, 3, 10) * 10) / 10;
+    }
+    const mvp = everyone.slice().sort((a, b) => b.rating - a.rating)[0];
+    const totPoss = stats.home.poss + stats.away.poss;
+    stats.home.poss = Math.round((stats.home.poss / totPoss) * 100); stats.away.poss = 100 - stats.home.poss;
+    const lineup = (t) => t.all.filter((p) => p.on || p.subbedOff != null || p.sentOff != null || p.subbedOn != null || p.injured || t.field.includes(p))
+      .map((p) => ({ id: p.id, name: p.name, position: p.position, slot: p.slot, overall: p.overall, rating: p.rating, goals: p.goals, assists: p.assists,
+        starter: !p.subbedOn, subOn: p.subbedOn ?? null, subOff: p.subbedOff ?? null, red: p.sentOff ?? null, yellow: p.yc >= 1, injured: !!p.injured }));
+    return {
+      score, shootout, events, stats, mvp: mvp ? { name: mvp.name, rating: mvp.rating, side: H.all.includes(mvp) ? 'home' : 'away' } : null,
+      lineups: { home: lineup(H), away: lineup(A) }, injuries, suspensions, form: { home: +H.form.toFixed(2), away: +A.form.toFixed(2) },
+    };
+  }
+
+  // Linha do tempo de exibição (ms) para cada velocidade. Pausa nos lances importantes.
+  const SPEEDS = { normal: { perMin: 1000, pause: 3000, step: 700 }, rapido: { perMin: 333, pause: 1600, step: 300 } };
+  function schedule(events, speed = 'normal') {
+    const s = SPEEDS[speed] || SPEEDS.normal;
+    const out = [];
+    let t = 0, lastMin = 0, lastAdd = 0;
+    for (const e of events) {
+      const gm = e.min + (e.add || 0) * (e.min === 90 || e.min === 45 ? 1 : 0);
+      const lm = lastMin + lastAdd;
+      if (e.type === 'second') t += s.pause;
+      if (gm > lm) t += (gm - lm) * s.perMin; else t += s.step;
+      out.push(t);
+      if (e.important) t += s.pause;
+      lastMin = e.min; lastAdd = e.add || 0;
+    }
+    return out;
+  }
+
+  // Texto no formato das mensagens do grupo (alimenta artilharia e cartões)
+  function eventsText(sim) {
+    const lines = [];
+    for (const e of sim.events) {
+      const m = e.add ? `${e.min}+${e.add}'` : `${e.min}'`;
+      if (e.type === 'goal') lines.push(`⚽️${e.player}${e.own ? ' (GC)' : e.pen ? ' (P)' : ''} ${m}`);
+      if (e.type === 'red') lines.push(`🟥${e.player} ${m}`);
+      if (e.type === 'injury') lines.push(`🤕${e.player} ${m}`);
+    }
+    return lines.join('\n');
+  }
+
+  const api = { simulate, schedule, eventsText, effective, SPEEDS };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.LREngine = api;
+})(this);
