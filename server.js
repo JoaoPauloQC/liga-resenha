@@ -16,6 +16,28 @@ function ensureReady() {
 }
 
 const app = express();
+
+// Diagnóstico: diz se o banco responde, sem expor URL nem senha (só o código do erro).
+app.get('/api/health', async (_req, res) => {
+  const out = { database_url: !!process.env.DATABASE_URL };
+  try {
+    await db.prepare('SELECT 1').get();
+    await ensureReady();
+    out.db = 'ok';
+  } catch (e) {
+    out.db = 'erro';
+    out.code = e.code || null;
+    out.hint = {
+      '28P01': 'senha do banco errada',
+      'XX000': 'usuário do pooler errado (deve ser postgres.<id do projeto>)',
+      ENOTFOUND: 'endereço do banco não encontrado',
+      ECONNREFUSED: 'conexão recusada (porta errada?)',
+      ETIMEDOUT: 'tempo esgotado ao conectar',
+    }[e.code] || (/password|auth/i.test(e.message) ? 'problema de autenticação' : 'veja os logs da Vercel');
+  }
+  res.status(out.db === 'ok' ? 200 : 500).json(out);
+});
+
 app.use('/api', (_req, _res, next) => { ensureReady().then(() => next(), next); });
 app.use(express.json({ limit: '1mb' }));
 app.use((req, _res, next) => { if (!req.body || typeof req.body !== 'object') req.body = {}; next(); });

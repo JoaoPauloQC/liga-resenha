@@ -11,8 +11,8 @@ types.setTypeParser(20, (v) => parseInt(v, 10));
 types.setTypeParser(1700, (v) => parseFloat(v));
 
 if (!process.env.DATABASE_URL) {
-  console.error('[LR] Falta DATABASE_URL no .env (connection string do Postgres do Supabase).');
-  process.exit(1);
+  // sem encerrar o processo: na Vercel o /api/health mostra o problema
+  console.error('[LR] Falta DATABASE_URL (connection string do Postgres do Supabase).');
 }
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
