@@ -5,3 +5,4 @@ data/
 .env.*
 CLAUDE.md
 CLAUDE.MD
+!.env.example

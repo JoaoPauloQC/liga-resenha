@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "import-sqlite": "node scripts/import-sqlite.js"
   },
   "keywords": [],
   "author": "",
@@ -11,8 +12,12 @@
   "description": "Site da Liga Resenha",
   "dependencies": {
     "bcryptjs": "^3.0.3",
-    "better-sqlite3": "^11.10.0",
-    "express": "^5.3.0"
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "better-sqlite3": "^11.10.0"
+  }
 }

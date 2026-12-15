@@ -4,15 +4,22 @@ Site da Liga Resenha: times dos amigos, personagens da ficção, mercado em **Re
 
 ## Rodar
 
+O banco é o Postgres do Supabase. Copie `.env.example` para `.env` e preencha a `DATABASE_URL`
+(painel do Supabase → **Connect** → *Session pooler*, trocando `[YOUR-PASSWORD]` pela senha do banco).
+
 ```bash
 npm install
 npm start            # http://localhost:3000
 ```
 
-Na primeira execução é criado o admin: usuário `admin` e senha `resenha123`. **Troque a senha** em "Minha conta".
-Para definir outra senha antes de subir: `ADMIN_USER=ale ADMIN_PASSWORD=suasenha npm start`.
+Na primeira execução as tabelas são criadas sozinhas. Com o banco vazio, o admin também é criado: usuário `ADMIN_USER` (padrão `admin`)
+e senha `ADMIN_PASSWORD` (padrão `resenha123`). **Troque a senha** em "Minha conta".
 
-Variáveis: `PORT` (padrão 3000), `DATA_DIR` (pasta do banco SQLite, padrão `./data`).
+Variáveis: `DATABASE_URL` (obrigatória), `ADMIN_USER`, `ADMIN_PASSWORD`, `PORT` (padrão 3000), `DB_POOL_MAX` (conexões, padrão 5).
+
+Para trazer dados de um banco SQLite antigo (`data/liga.db`) para um Postgres vazio: `npm run import-sqlite`.
+
+As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (chave publishable) não acessa nada; só o servidor, pela `DATABASE_URL`.
 
 ## Como funciona
 
@@ -43,5 +50,5 @@ Variáveis: `PORT` (padrão 3000), `DATA_DIR` (pasta do banco SQLite, padrão `.
 
 ## Hospedar para a galera
 
-Qualquer serviço que rode Node serve (Render, Railway, Fly.io, uma VPS). O banco é um arquivo SQLite em `DATA_DIR`, então use um disco persistente
-(ou o banco volta zerado a cada deploy).
+Qualquer serviço que rode Node serve (Render, Railway, Fly.io, uma VPS). Como o banco está no Supabase, não precisa de disco persistente:
+basta cadastrar `DATABASE_URL` (e `ADMIN_PASSWORD`) nas variáveis de ambiente do serviço.
