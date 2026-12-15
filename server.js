@@ -632,13 +632,14 @@ app.put('/api/players/:id', wrap(async (req) => {
     else if (b.overall != null && normOverall(b.overall) !== p.overall) { attrs = fitAttrs(attrs, upd.position, normOverall(b.overall)); recalc = true; }
   }
   if (recalc) { upd.attrs = attrs; upd.overall = overallFrom(attrs, upd.position); }
-  if (!upd.for_sale) upd.asking_price = null;
+  // asking_price é a multa rescisória: vale mesmo sem o jogador estar à venda
   let to;
   if (u.is_admin && b.team_id !== undefined) {
     to = b.team_id === '' || b.team_id == null ? null : int(b.team_id);
     if (to !== p.team_id && to && !(await getTeam(to))) fail(400, 'Time destino inválido.');
   }
   await db.transaction(async () => {
+    if (t && upd.asking_price != null && upd.asking_price !== p.asking_price && !(upd.for_sale && !p.for_sale)) await addNews('mercado', `${t.emoji} ${t.name} fixou a multa rescisória de ${p.name} (${upd.overall}) em R$ ${upd.asking_price}.`);
     if (upd.for_sale && !p.for_sale && t) await addNews('mercado', `${t.emoji} ${t.name} colocou ${p.name} (${upd.overall}) à venda${upd.asking_price != null ? ` por R$ ${upd.asking_price}` : ''}.`);
     await db.prepare(`UPDATE players SET position=?, unlisted=?, for_sale=?, asking_price=?, image_url=?, name=?, origin=?, overall=?, attrs=?::jsonb WHERE id=?`)
       .run(upd.position, upd.unlisted, upd.for_sale, upd.asking_price, upd.image_url, upd.name, upd.origin, upd.overall, upd.attrs ? JSON.stringify(upd.attrs) : null, p.id);
@@ -716,12 +717,18 @@ app.post('/api/transfers', wrap(async (req) => {
     if (!op || op.team_id !== buyer.id) fail(400, 'Só dá pra oferecer jogadores do seu time.');
   }
   if (!p.team_id && offer.length) fail(400, 'Jogador sem clube: ofereça só Resenhais.');
-  if (await db.prepare("SELECT 1 FROM transfers WHERE buyer_team_id = ? AND player_id = ? AND status IN ('aguardando_dono','aguardando_admin')").get(buyer.id, p.id))
-    fail(400, 'Você já tem uma proposta aberta por esse jogador.');
   const seller = p.team_id ? await getTeam(p.team_id) : null;
-  // Jogador à venda com preço pedido coberto, ou agente livre: pula a etapa do dono.
-  const autoOwner = !seller || (p.for_sale && p.asking_price != null && amount >= p.asking_price && !offer.length);
+  // Multa rescisória paga (só em Resenhais), ou agente livre: pula a etapa do dono e vai pro admin.
+  const paysClause = !!seller && p.asking_price != null && amount >= p.asking_price && !offer.length;
+  const autoOwner = !seller || paysClause;
   const status = autoOwner ? 'aguardando_admin' : 'aguardando_dono';
+  const open = await db.prepare("SELECT id, status FROM transfers WHERE buyer_team_id = ? AND player_id = ? AND status IN ('aguardando_dono','aguardando_admin')").get(buyer.id, p.id);
+  if (open) {
+    // pagar a multa substitui uma proposta menor que ainda esperava o dono
+    if (paysClause && open.status === 'aguardando_dono') {
+      await db.prepare("UPDATE transfers SET status = 'cancelada', admin_note = 'Substituída pelo pagamento da multa', updated_at = datetime('now') WHERE id = ?").run(open.id);
+    } else fail(400, 'Você já tem uma proposta aberta por esse jogador. Cancele em Negociações → Enviadas para mandar outra.');
+  }
   const r = await db.prepare(`INSERT INTO transfers (buyer_team_id, seller_team_id, player_id, amount, offer_players, message, status, created_by)
                         VALUES (?,?,?,?,?,?,?,?)`)
     .run(buyer.id, seller?.id ?? null, p.id, amount, JSON.stringify(offer), str(req.body.message, 300), status, u.id);

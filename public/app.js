@@ -28,6 +28,8 @@ const pos = (p) => `<span class="pos ${esc(p)}">${esc(p)}</span>`;
 
 // ---------- atributos ----------
 const ATTR_SHORT = { chute: 'Chu', passe: 'Pas', drible: 'Dri', marcacao: 'Mar', velocidade: 'Vel', fisico: 'Fís', catar: 'Cat', reflexo: 'Ref', posicionamento: 'Pos', reposicao: 'Rep' };
+// à venda e/ou multa rescisória (quem paga a multa leva sem o aceite do dono)
+const saleTags = (p) => `${p.for_sale ? '<span class="tag sale">À venda</span> ' : ''}${p.asking_price != null ? `<span class="tag info" title="Pagando esse valor em Resenhais, a proposta vai direto pro admin, sem o aceite do dono">Multa ${esc(p.asking_price)}</span>` : ''}`;
 const attrTier = (v) => (v >= 90 ? 'a90' : v >= 80 ? 'a80' : v >= 65 ? 'a65' : '');
 // barras só de leitura (os atributos que importam pra posição)
 function attrBars(attrs, position) {
@@ -461,7 +463,7 @@ function renderSquad(body, d) {
         <td class="num">${ov(p.overall)}</td>
         <td>${topAttrs(p)}</td>
         <td>${p.unlisted ? '<span class="tag">Não relacionado</span>' : xi.has(p.id) ? '<span class="tag ok">Titular</span>' : '<span class="tag info">Reserva</span>'}${p.unavailable ? ` <span class="tag bad">${p.unavailable_reason && p.unavailable_reason.startsWith('Suspenso') ? '🟥' : '🤕'} ${esc(p.unavailable_reason || 'Fora')}</span>` : ''}</td>
-        <td>${p.for_sale ? `<span class="tag sale">À venda${p.asking_price != null ? ` · ${p.asking_price}` : ''}</span>` : ''}</td>
+        <td>${saleTags(p)}</td>
         <td style="text-align:right;white-space:nowrap">
           ${mine ? `<button class="btn sm" data-edit="${p.id}">Gerenciar</button>` : ''}
           ${canBuy ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : ''}
@@ -494,7 +496,8 @@ async function editPlayerModal(p) {
       <div style="margin:14px 0" class="stack">
         <label class="check"><input type="checkbox" name="unlisted" ${p.unlisted ? 'checked' : ''}> Não relacionado (fora da lista de jogo)</label>
         <label class="check"><input type="checkbox" name="for_sale" ${p.for_sale ? 'checked' : ''}> Colocar à venda no mercado</label>
-        <div><label>Preço pedido em Resenhais (opcional — quem oferecer isso vai direto pra homologação)</label><input name="asking_price" type="number" min="0" value="${p.asking_price ?? ''}"></div>
+        <div><label>Multa rescisória em Resenhais (opcional)</label><input name="asking_price" type="number" min="0" value="${p.asking_price ?? ''}" placeholder="Sem multa">
+          <div class="small muted" style="margin-top:4px">Quem oferecer esse valor (só em Resenhais) leva o jogador <b>sem precisar do seu aceite</b>; o admin ainda homologa. Vale mesmo sem marcar "à venda" e aparece pra todo mundo. Deixe vazio para não ter multa.</div></div>
       </div>
       <div class="row"><button class="btn primary" type="submit">Salvar</button><button type="button" class="btn ghost" data-close>Cancelar</button>
       ${isAdmin ? '<span class="spacer"></span><button type="button" class="btn danger" id="delP">Excluir</button>' : ''}</div>
@@ -528,16 +531,32 @@ async function offerModal(p, seller) {
   const free = !p.team_id;
   openModal(`<h2>Solicitar ${esc(p.name)}</h2>
     <div class="row" style="margin-bottom:12px">${pos(p.position)} ${ov(p.overall)} ${seller ? teamChip(seller) : '<span class="tag">Sem clube</span>'}
-      ${p.for_sale && p.asking_price != null ? `<span class="tag sale">Pedem ${p.asking_price}</span>` : ''}</div>
+      ${saleTags(p)}</div>
+    ${!free && p.asking_price != null ? `<div class="notice" style="margin-bottom:12px">💰 <b>Multa rescisória: ${esc(p.asking_price)} Resenhais.</b>
+      Oferecendo esse valor, só em Resenhais (sem jogadores na troca), a proposta vai <b>direto pro admin</b>, sem precisar do aceite do dono.
+      ${mine.team.balance >= p.asking_price ? '<div style="margin-top:8px"><button type="button" class="btn sm gold" id="payClause">Pagar a multa</button></div>' : `<div class="small" style="color:var(--yellow);margin-top:6px">Seu saldo (${mine.team.balance}) não cobre a multa.</div>`}</div>` : ''}
     <form id="of">
-      <div class="field"><label>Resenhais oferecidos (seu saldo: ${mine.team.balance})</label><input name="amount" type="number" min="0" max="${mine.team.balance}" value="${p.asking_price ?? 0}"></div>
+      <div class="field"><label>Resenhais oferecidos (seu saldo: ${mine.team.balance})</label><input name="amount" type="number" min="0" max="${mine.team.balance}" value="${p.asking_price != null && p.asking_price <= mine.team.balance ? p.asking_price : 0}">
+        <div class="small" id="clauseHint" style="margin-top:4px"></div></div>
       ${free ? '' : `<label>Jogadores do seu time na troca (opcional)</label>
       <div class="pick-list" style="max-height:220px;margin-bottom:12px">${mine.players.map((x) => `<label class="check" style="padding:7px 10px;border-bottom:1px solid var(--line)"><input type="checkbox" data-multi="1" name="op" value="${x.id}"> ${pos(x.position)} <span style="flex:1">${esc(x.name)}</span> ${ov(x.overall)}</label>`).join('') || '<p class="muted small" style="padding:10px">Seu elenco está vazio.</p>'}</div>`}
       <div class="field"><label>Recado pro dono (opcional)</label><input name="message" maxlength="300" placeholder="Ex.: troca pau a pau, você ainda sai ganhando"></div>
       <p class="small muted">${free ? 'Jogador sem clube: o pedido vai direto pro admin.' : 'O dono do time recebe a proposta e aceita ou recusa. Depois, o admin homologa.'}</p>
       <div class="row"><button class="btn gold" type="submit">Enviar proposta</button><button type="button" class="btn ghost" data-close>Cancelar</button></div>
     </form>`);
-  onSubmit(document.getElementById('of'), async (d) => {
+  // diz na hora se a oferta cobre a multa (vai direto pro admin) ou se o dono decide
+  const form = document.getElementById('of');
+  const hint = () => {
+    const h = document.getElementById('clauseHint');
+    if (free || p.asking_price == null) { h.textContent = ''; return; }
+    const amt = +form.amount.value || 0, withPlayers = !!form.querySelector('input[name=op]:checked');
+    h.innerHTML = amt >= p.asking_price && !withPlayers ? '<span style="color:var(--green)">✔ Cobre a multa: vai direto pro admin.</span>'
+      : `<span class="muted">${withPlayers ? 'Com jogadores na troca' : `Abaixo da multa (${esc(p.asking_price)})`}: o dono decide se aceita.</span>`;
+  };
+  form.addEventListener('input', hint); form.addEventListener('change', hint); hint();
+  const pay = document.getElementById('payClause');
+  if (pay) pay.onclick = () => { form.amount.value = p.asking_price; form.querySelectorAll('input[name=op]').forEach((c) => { c.checked = false; }); hint(); };
+  onSubmit(form, async (d) => {
     const offer_players = [...document.querySelectorAll('#of input[name=op]:checked')].map((c) => +c.value);
     const r = await api('/api/transfers', { body: { player_id: p.id, amount: +d.amount || 0, offer_players, message: d.message } });
     closeModal(); toast(r.status === 'aguardando_admin' ? 'Proposta enviada direto para homologação!' : 'Proposta enviada ao dono!'); await refreshMe();
@@ -630,7 +649,7 @@ routes.mercado = async (sub) => {
         const own = state.myTeam && p.team_id === state.myTeam.id;
         return `<tr><td>${pos(p.position)}</td><td><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</td><td class="num">${ov(p.overall)}</td>
         <td>${topAttrs(p)}</td>
-        <td>${teamChip(team)}</td><td>${p.for_sale ? `<span class="tag sale">À venda${p.asking_price != null ? ` · ${p.asking_price}` : ''}</span>` : ''}</td>
+        <td>${teamChip(team)}</td><td>${saleTags(p)}</td>
         <td style="text-align:right">${state.myTeam && !own && open ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : own ? '<span class="tag">seu</span>' : ''}</td></tr>`;
       }).join('')}</tbody></table></div>` : '<div class="empty">Nenhum personagem encontrado.</div>';
     el.querySelectorAll('[data-view]').forEach((b) => b.onclick = () => viewPlayerModal(list.find((x) => x.id === +b.dataset.view)));
@@ -1089,7 +1108,7 @@ const adminViews = {
         ${visible.length ? `<div class="table-wrap"><table><thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Clube</th><th>Alertas</th><th></th></tr></thead><tbody>
           ${visible.map((p) => `<tr><td>${pos(p.position)}</td><td><b>${esc(p.name)}</b>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}<div>${topAttrs(p)}</div></td><td class="num">${ov(p.overall)}</td>
             <td><select data-pt="${p.id}" style="min-width:150px">${teamOpts(p.team_id)}</select></td>
-            <td>${!p.team_id ? '<span class="tag warn">Sem clube</span> ' : ''}${isDup(p) ? '<span class="tag bad">Duplicado</span> ' : ''}${p.unlisted ? '<span class="tag">Não relac.</span> ' : ''}${p.for_sale ? '<span class="tag sale">À venda</span>' : ''}</td>
+            <td>${!p.team_id ? '<span class="tag warn">Sem clube</span> ' : ''}${isDup(p) ? '<span class="tag bad">Duplicado</span> ' : ''}${p.unlisted ? '<span class="tag">Não relac.</span> ' : ''}${saleTags(p)}</td>
             <td style="text-align:right"><button class="btn sm" data-pe="${p.id}">Editar</button></td></tr>`).join('')}
         </tbody></table></div>` : '<div class="empty">Nenhum personagem com esses filtros.</div>'}
       </div>`;
