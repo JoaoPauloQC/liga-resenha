@@ -372,6 +372,9 @@ function renderLineup(body, d) {
   let formation = FORMATIONS[t.formation] ? t.formation : '4-3-3';
   let lineup = (t.lineup || []).slice();
   const byId = new Map(d.players.map((p) => [p.id, p]));
+  // overall que o jogador rende naquela posição do campo (mesma conta do motor das partidas)
+  const effAt = (p, slotPos) => Math.round(window.LREngine.effective(p, slotPos) * 10) / 10;
+  const fmtN = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace('.', ','));
   const draw = () => {
     const slots = FORMATIONS[formation];
     while (lineup.length < slots.length) lineup.push(null);
@@ -379,23 +382,34 @@ function renderLineup(body, d) {
     const inXI = new Set(lineup.filter(Boolean));
     const bench = d.players.filter((p) => !inXI.has(p.id) && !p.unlisted);
     const unl = d.players.filter((p) => p.unlisted);
-    const avg = inXI.size ? (lineup.filter(Boolean).reduce((s, id) => s + byId.get(id).overall, 0) / inXI.size).toFixed(1) : '—';
+    const filled = slots.map((s, i) => (lineup[i] ? { p: byId.get(lineup[i]), s } : null)).filter(Boolean);
+    const avgRaw = filled.length ? filled.reduce((sum, x) => sum + x.p.overall, 0) / filled.length : null;
+    const avgEff = filled.length ? filled.reduce((sum, x) => sum + effAt(x.p, x.s.pos), 0) / filled.length : null;
+    const improv = filled.filter((x) => x.p.position !== x.s.pos);
+    const totalLoss = improv.reduce((sum, x) => sum + (x.p.overall - effAt(x.p, x.s.pos)), 0);
     body.innerHTML = `<div class="grid g2">
       <div>
         <div class="row" style="margin-bottom:12px">
           <label style="margin:0">Formação</label>
           <select id="fm" ${mine ? '' : 'disabled'} style="width:auto">${Object.keys(FORMATIONS).map((f) => `<option ${f === formation ? 'selected' : ''}>${f}</option>`).join('')}</select>
-          <span class="spacer"></span><span class="muted small">Média do XI</span> ${avg !== '—' ? ov(avg) : '—'}
+          <span class="spacer"></span><span class="muted small">Média do XI</span> ${avgEff != null ? ov(avgEff.toFixed(1)) : '—'}
+          ${avgEff != null && avgRaw - avgEff >= 0.05 ? `<span class="small muted" title="Média sem contar os improvisos">(${avgRaw.toFixed(1)} sem improvisos)</span>` : ''}
         </div>
+        ${improv.length ? `<div class="notice ${totalLoss >= 10 ? 'warn' : ''}" style="margin-bottom:12px">
+          ${improv.map((x) => `<b>${esc(x.p.name)}</b> (${x.p.position}) improvisado de ${x.s.pos}: ${x.p.overall} → <b>${fmtN(effAt(x.p, x.s.pos))}</b>`).join('<br>')}
+        </div>` : ''}
         <div class="pitch-wrap"><div class="pitch" style="--shirt:${esc(t.color1)};--shirt-text:${esc(t.color2)}">
           ${slots.map((s, i) => {
             const p = lineup[i] ? byId.get(lineup[i]) : null;
-            return `<div class="slot ${p ? '' : 'vacant'} ${mine ? 'editable' : ''} ${p && p.position !== s.pos ? 'mismatch' : ''}" data-slot="${i}" style="left:${s.x}%;top:${s.y}%">
-              <div class="dot">${p ? (p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : p.overall) : '+'}</div>
-              <div class="nm">${p ? (p.unavailable ? (p.unavailable_reason?.startsWith('Suspenso') ? '🟥 ' : '🤕 ') : '') + esc(p.name) : (mine ? 'Escolher' : '—')}</div><div class="sp">${s.pos}${p && p.position !== s.pos ? ` (${p.position})` : ''}</div></div>`;
+            const off = p && p.position !== s.pos;
+            const loss = off ? Math.round((p.overall - effAt(p, s.pos)) * 10) / 10 : 0;
+            return `<div class="slot ${p ? '' : 'vacant'} ${mine ? 'editable' : ''} ${off ? 'mismatch' : ''} ${loss >= 10 ? 'bigloss' : ''}" data-slot="${i}" style="left:${s.x}%;top:${s.y}%"
+                ${off ? `title="${esc(p.name)} é ${p.position}: aqui rende ${fmtN(effAt(p, s.pos))} (perde ${fmtN(loss)})"` : ''}>
+              <div class="dot ${off && !Number.isInteger(effAt(p, s.pos)) ? 'dec' : ''}">${p ? (p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : fmtN(off ? effAt(p, s.pos) : p.overall)) : '+'}${loss ? `<span class="loss ${loss >= 10 ? 'big' : ''}">-${fmtN(loss)}</span>` : ''}</div>
+              <div class="nm">${p ? (p.unavailable ? (p.unavailable_reason?.startsWith('Suspenso') ? '🟥 ' : '🤕 ') : '') + esc(p.name) : (mine ? 'Escolher' : '—')}</div><div class="sp">${s.pos}${off ? ` (${p.position})` : ''}</div></div>`;
           }).join('')}
         </div></div>
-        ${mine ? '<div class="row" style="margin-top:14px;justify-content:center"><button class="btn primary" id="saveXI">Salvar escalação</button><button class="btn ghost" id="autoXI">Escalar automaticamente</button></div><p class="muted small" style="text-align:center">Clique numa posição para escolher o jogador. Amarelo = jogando fora da posição de origem.</p>' : ''}
+        ${mine ? '<div class="row" style="margin-top:14px;justify-content:center"><button class="btn primary" id="saveXI">Salvar escalação</button><button class="btn ghost" id="autoXI">Escalar automaticamente</button></div><p class="muted small" style="text-align:center">Clique numa posição para escolher o jogador. Fora da posição de origem o jogador rende menos: o selo mostra quanto ele perde (posição vizinha −1,5; mesmo setor −2,5; outro setor −4,5; goleiro na linha −16; jogador de linha no gol −24).</p>' : ''}
       </div>
       <div class="stack">
         <div class="card flat"><h3>Banco (${bench.length})</h3>${bench.length ? `<table>${bench.map((p) => `<tr><td>${pos(p.position)}</td><td>${esc(p.name)}</td><td class="num">${ov(p.overall)}</td></tr>`).join('')}</table>` : '<p class="muted small">Ninguém no banco.</p>'}</div>
@@ -414,10 +428,12 @@ function renderLineup(body, d) {
     document.getElementById('saveXI').onclick = () => act(() => api(`/api/teams/${t.id}/lineup`, { method: 'PUT', body: { formation, lineup } }), 'Escalação salva!');
     function pickForSlot(i) {
       const s = slots[i];
-      const opts = d.players.filter((p) => !p.unlisted).sort((a, b) => (b.position === s.pos) - (a.position === s.pos) || b.overall - a.overall);
+      // ordena pelo que cada um rende nessa posição, e mostra a perda de quem seria improvisado
+      const opts = d.players.filter((p) => !p.unlisted).sort((a, b) => effAt(b, s.pos) - effAt(a, s.pos) || b.overall - a.overall);
       openModal(`<h2>${s.pos} — escolher jogador</h2><div class="pick-list">
         <button data-pid=""><span class="muted">— Deixar vazio —</span></button>
-        ${opts.map((p) => `<button data-pid="${p.id}">${pos(p.position)} <span style="flex:1">${esc(p.name)}${p.unavailable ? ` <span class="tag bad">${esc(p.unavailable_reason || 'fora')}</span>` : ''}</span>${lineup.includes(p.id) ? '<span class="tag">no XI</span>' : ''} ${ov(p.overall)}</button>`).join('')}
+        ${opts.map((p) => { const e = effAt(p, s.pos); return `<button data-pid="${p.id}">${pos(p.position)} <span style="flex:1">${esc(p.name)}${p.unavailable ? ` <span class="tag bad">${esc(p.unavailable_reason || 'fora')}</span>` : ''}</span>${lineup.includes(p.id) ? '<span class="tag">no XI</span>' : ''}
+          ${e !== p.overall ? `<span class="eff-old">${p.overall}</span> ${ov(fmtN(e))} <span class="tag ${p.overall - e >= 10 ? 'bad' : 'warn'}">-${fmtN(Math.round((p.overall - e) * 10) / 10)}</span>` : ov(p.overall)}</button>`; }).join('')}
       </div><div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Fechar</button></div>`);
       document.querySelectorAll('[data-pid]').forEach((b) => b.onclick = () => {
         const pid = b.dataset.pid ? +b.dataset.pid : null;

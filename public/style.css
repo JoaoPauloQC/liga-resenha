@@ -312,3 +312,14 @@ code { background: var(--bg2); padding: 1px 6px; border-radius: 5px; font-size: 
 @media (max-width: 560px) {
   .attr, .attr-row { grid-template-columns: 92px 1fr 56px; }
 }
+
+/* escalação: quanto o jogador perde fora da posição */
+.slot .dot { position: relative; overflow: visible; }
+.slot .dot img { border-radius: 50%; }
+.slot .loss { position: absolute; top: -7px; right: -12px; font-size: 10px; font-weight: 800; line-height: 1; padding: 3px 5px; border-radius: 99px;
+  background: var(--yellow); color: #231400; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.slot .loss.big { background: var(--red); color: #fff; }
+.slot.mismatch .dot { box-shadow: 0 0 0 2px var(--yellow); }
+.slot.mismatch.bigloss .dot { box-shadow: 0 0 0 2px var(--red); }
+.eff-old { text-decoration: line-through; color: var(--muted); font-size: 12px; }
+.slot .dot.dec { font-size: 12px; letter-spacing: -.02em; }
