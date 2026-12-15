@@ -1,5 +1,5 @@
 // Copia os dados do banco SQLite antigo (data/liga.db) para o Postgres do Supabase.
-// Uso: node scripts/import-sqlite.js [caminho/do/liga.db]
+// Uso: npm run import-sqlite  (instala o better-sqlite3 só na hora, sem salvar no package.json)
 // Só roda com o Postgres vazio (sem usuários), para não misturar dados.
 const path = require('path');
 const Database = require('better-sqlite3');

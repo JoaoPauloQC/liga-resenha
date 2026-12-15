@@ -4,7 +4,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "import-sqlite": "node scripts/import-sqlite.js"
+    "import-sqlite": "npm i --no-save better-sqlite3 && node scripts/import-sqlite.js"
   },
   "keywords": [],
   "author": "",
@@ -16,8 +16,5 @@
     "express": "^5.3.0",
     "pg": "^8.23.1"
   },
-  "private": true,
-  "devDependencies": {
-    "better-sqlite3": "^11.10.0"
-  }
+  "private": true
 }
