@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db, init, getSetting, setSetting, addNews } = require('./db');
-const { FORMATIONS, POSITIONS } = require('./public/shared.js');
+const { FORMATIONS, POSITIONS, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs } = require('./public/shared.js');
 const { parseResults, parseEvents, norm } = require('./results-parser');
 const Engine = require('./public/engine.js');
 
@@ -154,6 +154,29 @@ function parsePlayerLines(text) {
   return out;
 }
 
+// Personagem novo vindo de formulário: { name, position, origin, attrs } ou { ..., overall } sem atributos.
+// O overall final é sempre o calculado pelos atributos.
+function cleanNewPlayer(p) {
+  const name = str(p?.name, 80);
+  if (!name) fail(400, 'Personagem sem nome.');
+  const position = normPos(p.position);
+  const attrs = p.attrs && typeof p.attrs === 'object'
+    ? normalizeAttrs(p.attrs, suggestAttrs(position, normOverall(p.overall ?? 90)))
+    : suggestAttrs(position, normOverall(p.overall));
+  return { name, position, origin: str(p.origin, 80) || null, attrs, overall: overallFrom(attrs, position) };
+}
+function newPlayersFrom(body, fallback) {
+  if (Array.isArray(body.players) && body.players.length) {
+    if (body.players.length > 40) fail(400, 'No máximo 40 personagens por vez.');
+    return body.players.map(cleanNewPlayer);
+  }
+  if (body.lines) return parsePlayerLines(body.lines).map(cleanNewPlayer);
+  if (fallback) return fallback.map(cleanNewPlayer);
+  fail(400, 'Nenhum jogador informado.');
+}
+const insertPlayer = (p, teamId) => db.prepare('INSERT INTO players (name, origin, position, overall, attrs, team_id) VALUES (?,?,?,?,?::jsonb,?)')
+  .run(p.name, p.origin, p.position, p.overall, JSON.stringify(p.attrs), teamId);
+
 // ---------- classificação ----------
 async function standings(season) {
   const teams = await db.prepare("SELECT id, name, short, emoji, color1, color2, logo_v FROM teams WHERE status = 'aprovado'").all();
@@ -209,7 +232,7 @@ async function buildSquad(teamId) {
   const t = await getTeam(teamId);
   const formation = FORMATIONS[t.formation] ? t.formation : '4-3-3';
   const slots = FORMATIONS[formation];
-  const all = await db.prepare('SELECT id, name, position, overall, unlisted, unavailable FROM players WHERE team_id = ?').all(teamId);
+  const all = await db.prepare('SELECT id, name, position, overall, attrs, unlisted, unavailable FROM players WHERE team_id = ?').all(teamId);
   const avail = all.filter((p) => !p.unlisted && !p.unavailable);
   const byId = new Map(avail.map((p) => [p.id, p]));
   const lineup = json(t.lineup, []);
@@ -578,6 +601,12 @@ app.put('/api/teams/:id/lineup', wrap(async (req) => {
 }));
 
 // ---------- jogadores ----------
+// Lê a lista "Nome (POS) OVER [Obra]" e devolve com atributos sorteados, para o dono conferir antes de pedir.
+app.post('/api/players/parse', wrap((req) => {
+  needUser(req);
+  return parsePlayerLines(req.body.lines).map((p) => ({ ...cleanNewPlayer(p), requested: p.overall }));
+}));
+
 app.put('/api/players/:id', wrap(async (req) => {
   const p = await getPlayer(int(req.params.id));
   if (!p) fail(404, 'Jogador não encontrado.');
@@ -591,13 +620,18 @@ app.put('/api/players/:id', wrap(async (req) => {
     for_sale: b.for_sale != null ? (b.for_sale ? 1 : 0) : p.for_sale,
     asking_price: b.asking_price !== undefined ? (b.asking_price === '' || b.asking_price == null ? null : Math.max(0, int(b.asking_price, 0))) : p.asking_price,
     image_url: b.image_url !== undefined ? (str(b.image_url, 400) || null) : p.image_url,
-    name: p.name, origin: p.origin, overall: p.overall,
+    name: p.name, origin: p.origin, overall: p.overall, attrs: p.attrs,
   };
+  // Overall = atributos ponderados pela posição. Só é recalculado quando algo que pesa nele muda.
+  let attrs = p.attrs || suggestAttrs(p.position, p.overall);
+  let recalc = upd.position !== p.position;
   if (u.is_admin) {
     if (b.name) upd.name = str(b.name, 80);
     if (b.origin !== undefined) upd.origin = str(b.origin, 80) || null;
-    if (b.overall != null) upd.overall = normOverall(b.overall);
+    if (b.attrs && typeof b.attrs === 'object') { attrs = normalizeAttrs(b.attrs, attrs); recalc = true; }
+    else if (b.overall != null && normOverall(b.overall) !== p.overall) { attrs = fitAttrs(attrs, upd.position, normOverall(b.overall)); recalc = true; }
   }
+  if (recalc) { upd.attrs = attrs; upd.overall = overallFrom(attrs, upd.position); }
   if (!upd.for_sale) upd.asking_price = null;
   let to;
   if (u.is_admin && b.team_id !== undefined) {
@@ -606,8 +640,8 @@ app.put('/api/players/:id', wrap(async (req) => {
   }
   await db.transaction(async () => {
     if (upd.for_sale && !p.for_sale && t) await addNews('mercado', `${t.emoji} ${t.name} colocou ${p.name} (${upd.overall}) à venda${upd.asking_price != null ? ` por R$ ${upd.asking_price}` : ''}.`);
-    await db.prepare(`UPDATE players SET position=?, unlisted=?, for_sale=?, asking_price=?, image_url=?, name=?, origin=?, overall=? WHERE id=?`)
-      .run(upd.position, upd.unlisted, upd.for_sale, upd.asking_price, upd.image_url, upd.name, upd.origin, upd.overall, p.id);
+    await db.prepare(`UPDATE players SET position=?, unlisted=?, for_sale=?, asking_price=?, image_url=?, name=?, origin=?, overall=?, attrs=?::jsonb WHERE id=?`)
+      .run(upd.position, upd.unlisted, upd.for_sale, upd.asking_price, upd.image_url, upd.name, upd.origin, upd.overall, upd.attrs ? JSON.stringify(upd.attrs) : null, p.id);
     if (upd.unlisted && p.team_id) await removeFromLineup(p.team_id, p.id);
     if (to !== undefined && to !== p.team_id) await movePlayer(p.id, to);
   })();
@@ -622,7 +656,8 @@ app.post('/api/requests', wrap(async (req) => {
   if (!REQ_TYPES.includes(type)) fail(400, 'Tipo de solicitação inválido.');
   let payload;
   if (type === 'novo_jogador') {
-    payload = { players: parsePlayerLines(req.body.lines), note: str(req.body.note, 300) };
+    // vem com os atributos que o dono conferiu (ou sorteia agora, se mandou só as linhas)
+    payload = { players: newPlayersFrom(req.body), note: str(req.body.note, 300) };
   } else if (type === 'renovacao') {
     const p = await getPlayer(int(req.body.player_id));
     if (!p || p.team_id !== t.id) fail(400, 'Escolha um jogador do seu time.');
@@ -808,16 +843,17 @@ app.post('/api/admin/requests/:id/:action', wrap(async (req) => {
       const u = await db.prepare('SELECT display_name FROM users WHERE id = ?').get(r.user_id);
       await db.prepare('UPDATE teams SET owner_id = ?, president = ? WHERE id = ?').run(r.user_id, u.display_name, r.team_id);
     } else if (r.type === 'novo_jogador') {
-      // O admin pode ajustar a lista (overall/posição) antes de aprovar.
-      const list = req.body.lines ? parsePlayerLines(req.body.lines) : payload.players;
-      const ins = db.prepare('INSERT INTO players (name, origin, position, overall, team_id) VALUES (?,?,?,?,?)');
-      for (const p of list) await ins.run(p.name, p.origin || null, normPos(p.position), normOverall(p.overall), r.team_id);
+      // O admin pode ajustar nome, posição e atributos antes de aprovar (o overall sai dos atributos).
+      const list = newPlayersFrom(req.body, payload.players);
+      for (const p of list) await insertPlayer(p, r.team_id);
       await addNews('contratacao', `${t.emoji} ${t.name} anuncia: ${list.map((p) => `${p.name} (${p.position} ${p.overall})`).join(', ')}.`);
     } else if (r.type === 'renovacao') {
       const p = await getPlayer(payload.player_id);
       if (!p || p.team_id !== r.team_id) fail(400, 'Jogador não está mais no time.');
       const to = req.body.overall != null ? normOverall(req.body.overall) : payload.to;
-      await db.prepare('UPDATE players SET overall = ? WHERE id = ?').run(to, p.id);
+      // sobe (ou desce) os atributos que pesam na posição até chegar no overall novo
+      const attrs = fitAttrs(p.attrs || suggestAttrs(p.position, p.overall), p.position, to);
+      await db.prepare('UPDATE players SET overall = ?, attrs = ?::jsonb WHERE id = ?').run(overallFrom(attrs, p.position), JSON.stringify(attrs), p.id);
       await addNews('contratacao', `${t.emoji} ${t.name} renovou com ${p.name}: overall ${p.overall} → ${to}.`);
     }
     await done('aprovada');
@@ -871,9 +907,8 @@ app.post('/api/admin/players', wrap(async (req) => {
   needAdmin(req);
   const teamId = req.body.team_id ? int(req.body.team_id) : null;
   if (teamId && !(await getTeam(teamId))) fail(400, 'Time inválido.');
-  const list = parsePlayerLines(req.body.lines);
-  const ins = db.prepare('INSERT INTO players (name, origin, position, overall, team_id) VALUES (?,?,?,?,?)');
-  await db.transaction(async () => { for (const p of list) await ins.run(p.name, p.origin, p.position, p.overall, teamId); })();
+  const list = newPlayersFrom(req.body); // atributos sorteados para o overall de cada linha
+  await db.transaction(async () => { for (const p of list) await insertPlayer(p, teamId); })();
   return { ok: true, added: list.length };
 }));
 

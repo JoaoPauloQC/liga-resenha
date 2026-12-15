@@ -5,6 +5,7 @@ const fs = require('fs');
 const { AsyncLocalStorage } = require('async_hooks');
 const { Pool, types } = require('pg');
 const bcrypt = require('bcryptjs');
+const { suggestAttrs, seeded } = require('./public/shared.js');
 
 // COUNT(*) vem como bigint e AVG/ROUND como numeric: devolve número no JS.
 types.setTypeParser(20, (v) => parseInt(v, 10));
@@ -137,6 +138,7 @@ CREATE TABLE IF NOT EXISTS players (
   unavailable_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS players_team ON players (team_id);
+ALTER TABLE players ADD COLUMN IF NOT EXISTS attrs JSONB;
 CREATE TABLE IF NOT EXISTS transfers (
   id SERIAL PRIMARY KEY,
   buyer_team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
@@ -320,6 +322,16 @@ async function importCrests() {
   })();
 }
 
+// Personagem sem atributos (cadastrado antes deles existirem): sorteia atributos que mantêm o overall.
+// A semente é o id, então o resultado é sempre o mesmo.
+async function backfillAttrs() {
+  const missing = await db.prepare('SELECT id, position, overall FROM players WHERE attrs IS NULL').all();
+  for (const p of missing) {
+    const attrs = suggestAttrs(p.position, p.overall, seeded(p.id * 7919));
+    await db.prepare('UPDATE players SET attrs = ?::jsonb WHERE id = ? AND attrs IS NULL').run(JSON.stringify(attrs), p.id);
+  }
+}
+
 // Cria as tabelas, semeia o banco vazio e importa os escudos. Chamar uma vez no início.
 async function init({ seedData = true } = {}) {
   await db.exec(SCHEMA);
@@ -327,6 +339,7 @@ async function init({ seedData = true } = {}) {
     await seed();
     await importCrests();
   }
+  await backfillAttrs();
 }
 
 const getSetting = async (k) => (await db.prepare('SELECT value FROM settings WHERE key=?').get(k))?.value;

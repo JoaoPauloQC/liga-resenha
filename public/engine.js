@@ -42,6 +42,23 @@
     if (GROUP[p.position] === GROUP[slotPos]) return p.overall - 2.5;
     return p.overall - 4.5;
   }
+  // Atributos: puxam o overall efetivo um pouco para cima ou para baixo em cada tipo de lance.
+  // Ex.: atacante de overall 94 com chute 99 finaliza como ~95,75. Peso leve de propósito:
+  // o overall continua mandando e a calibragem de zebras não muda na média.
+  const ATTR_PULL = 0.35;
+  function tilt(p, keys) {
+    if (!p || !p.attrs) return 0;
+    // atributos de goleiro só valem para goleiro de ofício, e os de linha só para jogador de linha
+    // (o improviso já é penalizado em effective())
+    if ((p.position === 'GOL') !== keys.includes('catar')) return 0;
+    let s = 0, n = 0;
+    for (const k of keys) if (p.attrs[k] != null) { s += p.attrs[k]; n++; }
+    return n ? (s / n - p.overall) * ATTR_PULL : 0;
+  }
+  const skill = (p, keys) => p.eff + tilt(p, keys);
+  const K_SHOT = ['chute'], K_PASS = ['passe'], K_GK = ['catar', 'reflexo'];
+  const K_ATT = ['chute', 'drible', 'velocidade'], K_MID = ['passe', 'drible'], K_DEF = ['marcacao', 'fisico'];
+
   // peso de cada função para finalizar / dar assistência / cometer falta
   const SHOOT = { ATA: 5, PE: 3.4, PD: 3.4, MEI: 2.6, ME: 1.6, MD: 1.6, MC: 1.3, VOL: 0.6, LD: 0.5, LE: 0.5, ZAG: 0.55, GOL: 0.01 };
   const ASSIST = { MEI: 4, PE: 3, PD: 3, MC: 2.6, ME: 2.4, MD: 2.4, ATA: 1.8, LD: 1.4, LE: 1.4, VOL: 1.1, ZAG: 0.4, GOL: 0.1 };
@@ -97,13 +114,15 @@
     const avg = (arr, def) => (arr.length ? arr.reduce((s, x) => s + x[1] * x[0].eff, 0) / arr.reduce((s, x) => s + x[1], 0) : def);
     const base = f.length ? f.reduce((s, p) => s + p.eff, 0) / f.length : 80;
     const w = (p, map) => map[GROUP[p.slot]] || 0;
-    const att = avg(f.map((p) => [p, w(p, { A: 1, M: p.slot === 'MEI' ? 0.7 : 0.25 })]).filter((x) => x[1]), base);
-    const mid = avg(f.map((p) => [p, w(p, { M: 1, A: 0.3, D: p.slot === 'VOL' ? 0.6 : 0.2 })]).filter((x) => x[1]), base);
-    const def = avg(f.map((p) => [p, w(p, { D: 1, M: p.slot === 'VOL' ? 0.8 : 0.2 })]).filter((x) => x[1]), base);
+    // cada linha usa os atributos que importam pra ela (ataque: chute/drible/velocidade; meio: passe/drible; defesa: marcação/físico)
+    const withTilt = (keys) => (x) => [{ eff: x[0].eff + tilt(x[0], keys) }, x[1]];
+    const att = avg(f.map((p) => [p, w(p, { A: 1, M: p.slot === 'MEI' ? 0.7 : 0.25 })]).filter((x) => x[1]).map(withTilt(K_ATT)), base);
+    const mid = avg(f.map((p) => [p, w(p, { M: 1, A: 0.3, D: p.slot === 'VOL' ? 0.6 : 0.2 })]).filter((x) => x[1]).map(withTilt(K_MID)), base);
+    const def = avg(f.map((p) => [p, w(p, { D: 1, M: p.slot === 'VOL' ? 0.8 : 0.2 })]).filter((x) => x[1]).map(withTilt(K_DEF)), base);
     const gkP = f.find((p) => p.slot === 'GOL');
     const missing = 11 - f.length; // expulsões/lesões sem reposição
     const pen = missing * 1.8;
-    return { att: att + team.form - pen, mid: mid + team.form - pen, def: def + team.form - pen, gk: gkP ? gkP.eff + team.form * 0.5 : 60, gkP };
+    return { att: att + team.form - pen, mid: mid + team.form - pen, def: def + team.form - pen, gk: gkP ? skill(gkP, K_GK) + team.form * 0.5 : 60, gkP };
   }
 
   // ---------- simulação ----------
@@ -125,8 +144,8 @@
     const other = (s) => (s === 'home' ? 'away' : 'home');
 
     const onField = (t) => t.field.filter((p) => p.on);
-    const pickShooter = (t) => R.weighted(onField(t), (p) => (SHOOT[p.slot] || 1) * Math.exp((p.eff - 92) * 0.12));
-    const pickAssist = (t, shooter) => { const c = onField(t).filter((p) => p !== shooter); return c.length ? R.weighted(c, (p) => (ASSIST[p.slot] || 1) * Math.exp((p.eff - 92) * 0.1)) : null; };
+    const pickShooter = (t) => R.weighted(onField(t), (p) => (SHOOT[p.slot] || 1) * Math.exp((skill(p, K_SHOT) - 92) * 0.12));
+    const pickAssist = (t, shooter) => { const c = onField(t).filter((p) => p !== shooter); return c.length ? R.weighted(c, (p) => (ASSIST[p.slot] || 1) * Math.exp((skill(p, K_PASS) - 92) * 0.1)) : null; };
     const pickFouler = (t) => R.weighted(onField(t), (p) => (FOUL[p.slot] || 1) * (p.yc ? 0.45 : 1)); // amarelado se cuida
 
     function doSub(t, out, minute, add, reason) {
@@ -188,10 +207,10 @@
         stats[defT.side].fouls++;
         push({ min: minute, add, side: att.side, type: 'penalty', important: true, text: fill(R.pick(T.penaltyAward), { TEAM: att.name.toUpperCase(), f: fouler.name, p: victim.name }) });
         if (R.chance(0.18)) card(defT, fouler, minute, add, R.chance(0.15));
-        const taker = onField(att).slice().sort((a, b) => (SHOOT[b.slot] * b.eff) - (SHOOT[a.slot] * a.eff))[0];
+        const taker = onField(att).slice().sort((a, b) => (SHOOT[b.slot] * skill(b, K_SHOT)) - (SHOOT[a.slot] * skill(a, K_SHOT)))[0];
         const gk = lines(defT).gkP;
         stats[att.side].shots++;
-        const pGoal = clamp(0.78 + 0.02 * (taker.eff - (gk ? gk.eff : 60)), 0.6, 0.95);
+        const pGoal = clamp(0.78 + 0.02 * (skill(taker, K_SHOT) - (gk ? skill(gk, K_GK) : 60)), 0.6, 0.95);
         if (R.chance(pGoal)) { stats[att.side].onTarget++; goal(att, defT, taker, null, minute, add, 'pen'); }
         else if (gk && R.chance(0.7)) { stats[att.side].onTarget++; stats[defT.side].saves++; gk.saves++; gk.rating += 0.8; taker.rating -= 0.5;
           push({ min: minute, add, side: defT.side, type: 'penSave', important: true, text: fill(R.pick(T.penSaved), { p: taker.name, gk: gk.name, GK: gk.name.toUpperCase() }) }); }
@@ -219,7 +238,7 @@
         push({ min: minute, add, side: att.side, type: 'goal', own: true, important: true, player: og.name, text: fill(R.pick(T.ownGoal), { p: og.name, team: att.name }) });
         return;
       }
-      const pGoal = clamp((big ? 0.56 : 0.31) * Math.exp(0.075 * (shooter.eff + att.form - gkEff)), 0.08, 0.85);
+      const pGoal = clamp((big ? 0.56 : 0.31) * Math.exp(0.075 * (skill(shooter, K_SHOT) + att.form - gkEff)), 0.08, 0.85);
       if (R.chance(pGoal)) { goal(att, defT, shooter, assist, minute, add); return; }
       stats[defT.side].saves++;
       if (gk) { gk.saves++; gk.rating += big ? 0.45 : 0.15; }
@@ -289,7 +308,7 @@
     if (opts.needsWinner && score.home + agg.home === score.away + agg.away) {
       push({ min: 90, add: add2, type: 'shootoutStart', important: true, text: T.shootout[0] });
       shootout = { home: 0, away: 0, kicks: [] };
-      const takers = (t) => onField(t).slice().sort((a, b) => (b.slot === 'GOL') - (a.slot === 'GOL') || b.eff - a.eff).reverse();
+      const takers = (t) => onField(t).slice().sort((a, b) => (b.slot === 'GOL') - (a.slot === 'GOL') || skill(b, K_SHOT) - skill(a, K_SHOT)).reverse();
       const order = { home: takers(H), away: takers(A) };
       const gks = { home: lines(H).gkP, away: lines(A).gkP };
       const taken = { home: 0, away: 0 };
@@ -297,7 +316,7 @@
       for (let round = 0; round < 30 && !done; round++) {
         for (const side of ['home', 'away']) {
           const t = order[side]; const p = t[round % t.length]; const gk = gks[other(side)];
-          const ok = R.chance(clamp(0.76 + 0.015 * (p.eff - (gk ? gk.eff : 60)), 0.55, 0.92));
+          const ok = R.chance(clamp(0.76 + 0.015 * (skill(p, K_SHOT) - (gk ? skill(gk, K_GK) : 60)), 0.55, 0.92));
           taken[side]++;
           if (ok) shootout[side]++;
           shootout.kicks.push({ side, name: p.name, ok });
