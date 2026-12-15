@@ -17,7 +17,9 @@ if (!process.env.DATABASE_URL) {
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
-  max: int(process.env.DB_POOL_MAX, 5),
+  // na Vercel cada instância tem seu próprio pool: poucas conexões por instância
+  max: int(process.env.DB_POOL_MAX, process.env.VERCEL ? 2 : 5),
+  idleTimeoutMillis: process.env.VERCEL ? 5000 : 10000,
 });
 function int(v, d) { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; }
 
@@ -52,7 +54,11 @@ const db = {
       },
     };
   },
-  exec: (sql) => pool.query(sql),
+  // SQL com várias instruções (o schema): se falhar no meio, desfaz antes de devolver a conexão
+  async exec(sql) {
+    const client = await pool.connect();
+    try { await client.query(sql); } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+  },
   // db.transaction(async () => {...})() — aninhada reaproveita a transação de fora.
   transaction(fn) {
     return async (...args) => {
@@ -74,7 +80,10 @@ const db = {
   pool,
 };
 
+// Roda numa transação com trava: várias instâncias subindo juntas não se atropelam.
 const SCHEMA = `
+BEGIN;
+SELECT pg_advisory_xact_lock(724119);
 CREATE OR REPLACE FUNCTION lr_now() RETURNS text LANGUAGE sql STABLE AS
   $$ SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') $$;
 
@@ -203,6 +212,7 @@ DO $$ DECLARE t text; BEGIN
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
   END LOOP;
 END $$;
+COMMIT;
 `;
 
 const UPSERT_SETTING = 'INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value';

@@ -8,7 +8,15 @@ const { FORMATIONS, POSITIONS } = require('./public/shared.js');
 const { parseResults, parseEvents, norm } = require('./results-parser');
 const Engine = require('./public/engine.js');
 
+// Prepara o banco uma vez por instância; se falhar, a próxima requisição tenta de novo.
+let readyPromise = null;
+function ensureReady() {
+  if (!readyPromise) readyPromise = init().catch((e) => { readyPromise = null; throw e; });
+  return readyPromise;
+}
+
 const app = express();
+app.use('/api', (_req, _res, next) => { ensureReady().then(() => next(), next); });
 app.use(express.json({ limit: '1mb' }));
 app.use((req, _res, next) => { if (!req.body || typeof req.body !== 'object') req.body = {}; next(); });
 app.use(express.static(path.join(__dirname, 'public')));
@@ -1161,7 +1169,13 @@ app.use((err, _req, res, _next) => {
   if (!res.headersSent) res.status(500).json({ error: 'Erro interno' });
 });
 
-const PORT = process.env.PORT || 3000;
-init()
-  .then(() => app.listen(PORT, () => console.log(`Liga Resenha rodando em http://localhost:${PORT}`)))
-  .catch((e) => { console.error('[LR] Não consegui preparar o banco:', e.message); process.exit(1); });
+// Rodando direto (npm start): prepara o banco e sobe o servidor.
+// Na Vercel o arquivo é importado: o app é exportado e o banco é preparado na 1ª requisição.
+if (require.main === module) {
+  const PORT = process.env.PORT || 3000;
+  ensureReady()
+    .then(() => app.listen(PORT, () => console.log(`Liga Resenha rodando em http://localhost:${PORT}`)))
+    .catch((e) => { console.error('[LR] Não consegui preparar o banco:', e.message); process.exit(1); });
+}
+
+module.exports = app;

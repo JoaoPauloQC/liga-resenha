@@ -50,5 +50,18 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
 
 ## Hospedar para a galera
 
-Qualquer serviço que rode Node serve (Render, Railway, Fly.io, uma VPS). Como o banco está no Supabase, não precisa de disco persistente:
+### Vercel (mais fácil)
+
+1. Em [vercel.com](https://vercel.com) → **Add New → Project** → importe o repositório do GitHub (sem configurar nada de build).
+2. Em **Environment Variables**, cadastre:
+   - `DATABASE_URL`: a mesma do `.env`, mas com a porta **6543** no lugar da 5432 (*Transaction pooler* do Supabase, feito para serverless).
+   - `ADMIN_PASSWORD`: só importa se o banco estiver vazio.
+3. **Deploy**. A cada push no `main` a Vercel publica de novo sozinha.
+
+O `vercel.json` coloca o servidor na região `cle1` (Cleveland), vizinha do banco no Supabase (`us-east-2`). Se o banco mudar de região, ajuste lá.
+Na Vercel o `server.js` é importado (não chama `listen`), os arquivos de `public/` saem pela CDN e as tabelas são conferidas na primeira requisição de cada instância.
+
+### Outros
+
+Qualquer serviço que rode Node também serve (Render, Railway, Fly.io, uma VPS) com `npm start`. Como o banco está no Supabase, não precisa de disco persistente:
 basta cadastrar `DATABASE_URL` (e `ADMIN_PASSWORD`) nas variáveis de ambiente do serviço.
