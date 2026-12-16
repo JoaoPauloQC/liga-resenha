@@ -779,17 +779,21 @@ const EV_ICON = { goal: '⚽', red: '🟥', yellow: '🟨', injury: '🤕', sub:
   half: '⏸', end: '🏁', kickoff: '▶', second: '▶', added: '⏱', shootGoal: '✅', shootMiss: '❌', shootoutStart: '🎯', shootoutEnd: '🏆', shot: '👟', info: '·' };
 const clockOf = (e) => (e.min === 120 ? 'Pên.' : e.add ? `${e.min}+${e.add}'` : `${e.min}'`);
 
-// Campo ao vivo: titulares como botõezinhos, a bola reage a cada lance da narração.
-// O mandante ataca para a direita. É só ilustração: o resultado vem do motor, não daqui.
+// Campo ao vivo: titulares como botõezinhos e um jogo contínuo por baixo da narração.
+// Entre os lances o time com a bola troca passes e avança, perde a bola de vez em quando
+// (na proporção da posse do jogo) e os dois times andam juntos acompanhando a bola.
+// Os lances narrados (chute, gol, defesa...) entram por cima. É só ilustração:
+// o resultado vem do motor. O mandante ataca para a direita.
 function makeLivePitch(el, m, sim) {
   const other = (s) => (s === 'home' ? 'away' : 'home');
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const rnd = (a, b) => a + Math.random() * (b - a);
-  // profundidade 0 = próprio gol, 100 = gol adversário; vira coordenada de tela conforme o lado
+  // profundidade: 0 = próprio gol, 100 = gol adversário; vira coordenada de tela conforme o lado
   const X = (side, depth) => (side === 'home' ? depth : 100 - depth);
+  const depthOf = (side, x) => (side === 'home' ? x : 100 - x);
   el.innerHTML = `<div class="lp"><div class="lp-lines"><i class="lp-mid"></i><i class="lp-circle"></i><i class="lp-box l"></i><i class="lp-box r"></i><i class="lp-goal l"></i><i class="lp-goal r"></i></div>
     <div class="lp-ball"></div><div class="lp-flash"></div><div class="lp-cap"></div></div>`;
-  const root = el.querySelector('.lp'), ball = root.querySelector('.lp-ball'), flash = root.querySelector('.lp-flash'), cap = root.querySelector('.lp-cap');
+  const root = el.querySelector('.lp'), ballEl = root.querySelector('.lp-ball'), flash = root.querySelector('.lp-flash'), cap = root.querySelector('.lp-cap');
   const dots = { home: [], away: [] };
   for (const side of ['home', 'away']) {
     const team = m[side];
@@ -802,29 +806,59 @@ function makeLivePitch(el, m, sim) {
       used.add(i);
       const s = slots[i] || { x: 50, y: 50, pos: want };
       const lat = side === 'home' ? s.x : 100 - s.x;
-      const d = { side, name: p.name, gk: s.pos === 'GOL', depth: 4 + (100 - s.y) * 0.44, top: 7 + lat * 0.86, jx: 0, jy: 0, out: false, el: document.createElement('div') };
+      const d = { side, name: p.name, gk: s.pos === 'GOL', base: clamp(4 + (92 - s.y) * 0.55, 3, 50), top: 8 + lat * 0.84, wob: 0, out: false, el: document.createElement('div') };
       d.el.className = 'lp-dot';
       d.el.style.setProperty('--c1', team.color1); d.el.style.setProperty('--c2', team.color2);
-      d.el.innerHTML = `<b>${esc(s.pos === 'GOL' ? 'G' : '')}</b><span>${esc(p.name)}</span>`;
+      d.el.innerHTML = `<b>${s.pos === 'GOL' ? 'G' : ''}</b><span>${esc(p.name)}</span>`;
       root.appendChild(d.el);
       dots[side].push(d);
     }
   }
-  let poss = null, playing = true, speed = 1, timers = [], busyUntil = 0;
-  const busy = (ms) => { busyUntil = Date.now() + ms / speed; };
+  const all = () => dots.home.concat(dots.away);
+  const onField = (side) => dots[side].filter((d) => !d.out);
+  const outfield = (side) => onField(side).filter((d) => !d.gk);
+  const gkOf = (side) => onField(side).find((d) => d.gk) || null;
+  const homeShare = sim.stats ? clamp(sim.stats.home.poss / 100, 0.25, 0.75) : 0.5;
+  const share = (side) => (side === 'home' ? homeShare : 1 - homeShare);
+
+  let ball = { x: 50, y: 50 }, owner = null, poss = null;
+  let halted = true, playing = true, speed = 1, busyUntil = 0, timers = [];
+  const now = () => Date.now();
   const later = (fn, ms) => timers.push(setTimeout(fn, ms / speed));
   const clearLater = () => { timers.forEach(clearTimeout); timers = []; };
-  const dotPos = (d) => {
-    const push = poss === d.side ? (d.gk ? 4 : 10) : poss ? (d.gk ? 0 : -5) : 0;
-    return { left: X(d.side, clamp(d.depth + push + d.jx, 2, 96)), top: clamp(d.top + d.jy, 4, 96) };
-  };
-  const place = () => { for (const side of ['home', 'away']) for (const d of dots[side]) { const p = dotPos(d); d.el.style.left = p.left + '%'; d.el.style.top = p.top + '%'; d.el.classList.toggle('out', d.out); } };
-  const setBall = (left, top, fast) => { ball.classList.toggle('fast', !!fast); ball.style.left = left + '%'; ball.style.top = top + '%'; };
-  const ballTo = (d, fast) => { if (d) { const p = dotPos(d); setBall(p.left + (d.side === 'home' ? 1.2 : -1.2), p.top + 1.5, fast); } };
-  const onField = (side) => dots[side].filter((d) => !d.out);
+  const busy = (ms) => { busyUntil = now() + ms / speed; };
+
+  // onde cada um deve estar: posição da formação + o bloco todo anda com a bola
+  function spot(d) {
+    if (d === owner) return { left: ball.x, top: ball.y };
+    const bd = depthOf(d.side, ball.x);
+    const attacking = poss === d.side;
+    let depth;
+    if (d.gk) depth = clamp(4 + (bd - 50) * 0.07, 2.5, 10);
+    else {
+      depth = d.base + (bd - 50) * (attacking ? 0.5 : 0.38) + (attacking ? 5 : poss ? -3 : 0);
+      depth = clamp(Math.max(depth, 6 + d.base * 0.4), 4, 92);
+    }
+    const top = d.gk ? 50 + (ball.y - 50) * 0.2 : d.top + (ball.y - d.top) * 0.18 + d.wob;
+    return { left: X(d.side, depth), top: clamp(top, 5, 95) };
+  }
+  function draw() {
+    for (const d of all()) {
+      const p = spot(d);
+      d.el.style.left = p.left + '%'; d.el.style.top = p.top + '%';
+      d.el.classList.toggle('out', d.out);
+    }
+    ballEl.style.left = ball.x + '%'; ballEl.style.top = ball.y + '%';
+  }
+  const setBall = (x, y, o = null) => { ball = { x: clamp(x, 0.5, 99.5), y: clamp(y, 2, 98) }; owner = o; draw(); };
+  const give = (d) => { if (!d) return; owner = null; const p = spot(d); owner = d; poss = d.side; ball = { x: p.left, y: p.top }; draw(); };
+  const nearest = (list, x, y) => list.slice().sort((a, b) => {
+    const pa = spot(a), pb = spot(b);
+    return Math.hypot(pa.left - x, pa.top - y) - Math.hypot(pb.left - x, pb.top - y);
+  })[0] || null;
   const byName = (side, text) => {
     if (!text) return null;
-    const list = side ? onField(side) : [...onField('home'), ...onField('away')];
+    const list = side ? onField(side) : onField('home').concat(onField('away'));
     return list.slice().sort((a, b) => b.name.length - a.name.length).find((d) => text.includes(d.name)) || null;
   };
   const pulse = (d) => {
@@ -832,70 +866,101 @@ function makeLivePitch(el, m, sim) {
     d.el.classList.remove('act'); void d.el.offsetWidth; d.el.classList.add('act');
     clearTimeout(d.pulseT); d.pulseT = setTimeout(() => d.el.classList.remove('act'), 1600);
   };
-  const gkOf = (side) => onField(side).find((d) => d.gk) || null;
-  const center = () => { poss = null; dots.home.concat(dots.away).forEach((d) => { d.jx = 0; d.jy = 0; }); place(); setBall(50, 50); };
   const showFlash = (txt, ms = 1600) => { flash.textContent = txt; flash.classList.add('on'); later(() => flash.classList.remove('on'), ms); };
-
-  // movimento de fundo: todo mundo se mexe um pouco e a bola roda entre quem tem a posse
-  const ambient = setInterval(() => {
-    if (!document.body.contains(root)) { clearInterval(ambient); return; }
-    if (!playing) return;
-    for (const d of dots.home.concat(dots.away)) { d.jx = clamp(d.jx + rnd(-2, 2), -4, 4); d.jy = clamp(d.jy + rnd(-2, 2), -4, 4); }
-    place();
-    if (poss && Date.now() > busyUntil) { const c = onField(poss).filter((d) => !d.gk); ballTo(c[Math.floor(Math.random() * c.length)]); }
-  }, 1100);
-
-  // um chute: bola sai do finalizador e vai pro destino
-  const shot = (att, e, target) => {
-    poss = att; place();
-    const shooter = byName(att, e.player || e.text) || onField(att).filter((d) => !d.gk).sort((a, b) => b.depth - a.depth)[0];
-    pulse(shooter); ballTo(shooter, true);
-    busy(1400);
-    later(() => { setBall(...target(), true); }, 450);
+  const kickoff = (side) => {
+    poss = side; owner = null; ball = { x: 50, y: 50 };
+    const c = outfield(side).sort((a, b) => b.base - a.base)[0];
+    if (c) { owner = c; }
+    draw();
   };
+  const restartFrom = (side) => { const g = gkOf(side); if (g) give(g); else give(nearest(outfield(side), X(side, 10), 50)); };
+
+  // um passo de jogo corrido: passe, condução ou perda de bola
+  function step() {
+    if (halted || !playing || now() < busyUntil) return;
+    for (const d of all()) d.wob = clamp(d.wob * 0.7 + rnd(-1.2, 1.2), -2.5, 2.5);
+    if (!poss || !owner || owner.out) { give(nearest(outfield(poss || 'home'), ball.x, ball.y)); return; }
+    const side = poss, bd = depthOf(side, ball.x);
+    // perde a bola mais quando tem menos posse e quanto mais perto do gol adversário
+    const pLose = 0.1 * (share(other(side)) / 0.5) + (bd > 70 ? 0.08 : 0);
+    if (Math.random() < pLose) { give(nearest(outfield(other(side)), ball.x, ball.y)); return; }
+    if (owner.gk) { give(nearest(outfield(side).filter((d) => d.base < 25), ball.x, ball.y) || outfield(side)[0]); return; }
+    if (Math.random() < 0.3 && bd < 75) { // conduz
+      const p = spot(owner);
+      setBall(X(side, depthOf(side, p.left) + rnd(4, 8)), p.top + rnd(-5, 5), owner);
+      return;
+    }
+    // passe: prefere quem está à frente, sem ser longe demais; perto da área recua às vezes
+    const here = spot(owner);
+    const cands = outfield(side).filter((d) => d !== owner).map((d) => {
+      const p = spot(d);
+      const gain = depthOf(side, p.left) - depthOf(side, here.left);
+      const dist = Math.hypot(p.left - here.left, p.top - here.top);
+      const w = Math.max(0.05, (bd > 72 ? 1 : 1 + gain / 12) * Math.exp(-dist / 28));
+      return { d, w };
+    });
+    let r = Math.random() * cands.reduce((a, c) => a + c.w, 0);
+    const pick = cands.find((c) => (r -= c.w) <= 0) || cands[0];
+    if (pick) give(pick.d);
+  }
+  const loop = setInterval(() => {
+    if (!document.body.contains(root)) { clearInterval(loop); clearLater(); return; }
+    if (now() >= nextStep) { step(); nextStep = now() + rnd(750, 1150) / speed; }
+  }, 100);
+  let nextStep = 0;
+
+  // chute: o finalizador recebe na entrada da área e a bola vai pro destino
+  function shot(side, e, target, after) {
+    clearLater(); busy(2600);
+    poss = side;
+    const shooter = byName(side, e.player || e.text) || outfield(side).sort((a, b) => b.base - a.base)[0];
+    pulse(shooter);
+    owner = shooter; ball = { x: X(side, rnd(76, 84)), y: rnd(34, 66) }; draw();
+    later(() => { const [tx, ty] = target(); owner = null; ballEl.classList.add('fast'); setBall(tx, ty); }, 700);
+    later(() => { ballEl.classList.remove('fast'); if (after) after(); }, 1300);
+  }
+  const atGk = (side) => { const g = gkOf(side); const p = g ? spot(g) : { left: X(side, 4), top: 50 }; return [p.left, p.top]; };
 
   function event(e, animate) {
-    // o que muda o campo acontece sempre; a animação só no lance mais recente
+    // o que muda o estado acontece sempre; a animação só no lance mais recente
     if (e.type === 'sub') { const d = byName(e.side, e.out); if (d) { d.name = e.in; d.el.querySelector('span').textContent = e.in; if (animate) pulse(d); } }
-    if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { d.out = true; place(); } }
-    if (!animate) return;
-    clearLater();
+    if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { if (owner === d) owner = null; d.out = true; } }
+    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd') { clearLater(); halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); }
+    if (e.type === 'kickoff' || e.type === 'second') { halted = false; kickoff(e.type === 'kickoff' ? 'home' : 'away'); }
+    if (!animate) { draw(); return; }
     cap.textContent = `${clockOf(e)} ${EV_ICON[e.type] || ''} ${e.text}`.slice(0, 140);
     const side = e.side, opp = side ? other(side) : null;
     switch (e.type) {
-      case 'kickoff': case 'second': center(); break;
-      case 'half': case 'end': case 'shootoutEnd': center(); break;
-      case 'goal': {
-        if (e.own) { const og = byName(opp, e.player); pulse(og); poss = side; place(); ballTo(og, true); later(() => setBall(X(side, 99.3), 50, true), 400); }
+      case 'goal':
+        if (e.own) { clearLater(); busy(3400); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; ball = { x: X(side, 90), y: 50 }; draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
         else shot(side, e, () => [X(side, 99.3), rnd(45, 55)]);
-        busy(2800);
-        later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 650);
-        later(() => center(), 2600);
+        busy(3600);
+        later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 1300);
+        later(() => kickoff(opp), 3200);
         break;
-      }
-      case 'save': shot(side, e, () => { const g = gkOf(opp); const p = g ? dotPos(g) : { left: X(side, 96), top: 50 }; return [p.left, p.top]; }); later(() => pulse(gkOf(opp)), 500); break;
+      case 'save': shot(side, e, () => atGk(opp), () => { pulse(gkOf(opp)); restartFrom(opp); }); break;
       case 'miss': case 'shot':
-        // chute travado pela zaga para na entrada da área; os outros saem pela linha de fundo
-        if (/bloque|trava/i.test(e.text)) shot(side, e, () => [X(side, rnd(78, 85)), rnd(35, 65)]);
-        else shot(side, e, () => [X(side, rnd(96.5, 98.5)), Math.random() < 0.5 ? rnd(18, 36) : rnd(64, 82)]);
+        if (/bloque|trava/i.test(e.text)) shot(side, e, () => [X(side, rnd(82, 87)), rnd(35, 65)], () => give(nearest(outfield(opp), ball.x, ball.y)));
+        else shot(side, e, () => [X(side, rnd(99, 100)), Math.random() < 0.5 ? rnd(22, 38) : rnd(62, 78)], () => restartFrom(opp));
         break;
-      case 'woodwork': shot(side, e, () => [X(side, 98.6), Math.random() < 0.5 ? 41.5 : 58.5]); break;
-      case 'penalty': poss = side; place(); busy(2500); setBall(X(side, 88), 50, true); pulse(byName(opp, e.text)); break;
-      case 'penMiss': shot(side, e, () => [X(side, 99.5), rnd(20, 30)]); break;
-      case 'penSave': shot(opp, e, () => { const g = gkOf(side); const p = g ? dotPos(g) : { left: X(opp, 96), top: 50 }; return [p.left, p.top]; }); later(() => pulse(gkOf(side)), 500); break;
-      case 'shootGoal': case 'shootMiss': poss = null; place(); busy(1500); setBall(X(side, 88), 50, true);
-        later(() => setBall(X(side, 99.3), e.type === 'shootGoal' ? 50 : rnd(20, 30), true), 400); break;
-      case 'yellow': case 'red': case 'injury': pulse(byName(side, e.player || e.text)); break;
-      case 'info': if (side) { poss = side; place(); const d = byName(side, e.text); if (d) { pulse(d); ballTo(d); } } break;
+      case 'woodwork': shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => give(nearest(outfield(opp), X(side, 88), 50))); break;
+      case 'penalty': clearLater(); busy(9000); poss = side; owner = null; setBall(X(side, 88), 50); pulse(byName(opp, e.text)); break;
+      case 'penMiss': shot(side, e, () => [X(side, 100), rnd(18, 30)], () => restartFrom(opp)); break;
+      case 'penSave': shot(opp, e, () => atGk(side), () => { pulse(gkOf(side)); restartFrom(side); }); break;
+      case 'shootGoal': case 'shootMiss':
+        clearLater(); busy(1500); owner = null; setBall(X(side, 88), 50);
+        later(() => setBall(X(side, 99.3), e.type === 'shootGoal' ? rnd(40, 60) : rnd(15, 28)), 450); break;
+      case 'yellow': case 'red': case 'injury': busy(1500); pulse(byName(side, e.player || e.text)); break;
+      case 'info': if (side && !halted) { const d = byName(side, e.text); if (d) { pulse(d); give(d); } else poss = side; } break;
       default: break;
     }
   }
-  center();
+  draw();
   return {
     event,
     setPlaying(v) { playing = v; },
-    setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; },
-    stop() { clearLater(); center(); },
+    setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; root.style.setProperty('--lp-t', `${0.9 / speed}s`); },
+    stop() { clearLater(); halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); },
   };
 }
 
