@@ -83,7 +83,7 @@ function mountAttrEditor(el, o) {
 }
 
 function viewPlayerModal(p) {
-  openModal(`<div class="row" style="gap:10px;margin-bottom:6px">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="">` : ''}
+  openModal(`<div class="row" style="gap:10px;margin-bottom:6px">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}
       <h2 style="margin:0">${esc(p.name)}</h2><span class="spacer"></span>${pos(p.position)} ${ov(p.overall)}</div>
     ${p.origin ? `<p class="muted small" style="margin-top:0">${esc(p.origin)}</p>` : ''}
     ${attrBars(p.attrs, p.position)}
@@ -409,7 +409,7 @@ function renderLineup(body, d) {
             const loss = off ? Math.round((p.overall - effAt(p, s.pos)) * 10) / 10 : 0;
             return `<div class="slot ${p ? '' : 'vacant'} ${mine ? 'editable' : ''} ${off ? 'mismatch' : ''} ${loss >= 10 ? 'bigloss' : ''}" data-slot="${i}" style="left:${s.x}%;top:${s.y}%"
                 ${off ? `title="${esc(p.name)} é ${p.position}: aqui rende ${fmtN(effAt(p, s.pos))} (perde ${fmtN(loss)})"` : ''}>
-              <div class="dot ${off && !Number.isInteger(effAt(p, s.pos)) ? 'dec' : ''}">${p ? (p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : fmtN(off ? effAt(p, s.pos) : p.overall)) : '+'}${loss ? `<span class="loss ${loss >= 10 ? 'big' : ''}">-${fmtN(loss)}</span>` : ''}</div>
+              <div class="dot ${off && !Number.isInteger(effAt(p, s.pos)) ? 'dec' : ''}">${p ? `${fmtN(off ? effAt(p, s.pos) : p.overall)}${p.image_url ? `<img src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}` : '+'}${loss ? `<span class="loss ${loss >= 10 ? 'big' : ''}">-${fmtN(loss)}</span>` : ''}</div>
               <div class="nm">${p ? (p.unavailable ? (p.unavailable_reason?.startsWith('Suspenso') ? '🟥 ' : '🤕 ') : '') + esc(p.name) : (mine ? 'Escolher' : '—')}</div><div class="sp">${s.pos}${off ? ` (${p.position})` : ''}</div></div>`;
           }).join('')}
         </div></div>
@@ -461,7 +461,7 @@ function renderSquad(body, d) {
       <thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Destaques</th><th>Situação</th><th>Mercado</th><th></th></tr></thead>
       <tbody>${d.players.map((p) => `<tr>
         <td>${mine ? `<select data-pos="${p.id}" style="width:auto;padding:4px 6px">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : pos(p.position)}</td>
-        <td><div class="row" style="gap:8px;flex-wrap:nowrap">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="">` : ''}<div><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</div></div></td>
+        <td><div class="row" style="gap:8px;flex-wrap:nowrap">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}<div><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</div></div></td>
         <td class="num">${ov(p.overall)}</td>
         <td>${topAttrs(p)}</td>
         <td>${p.unlisted ? '<span class="tag">Não relacionado</span>' : xi.has(p.id) ? '<span class="tag ok">Titular</span>' : '<span class="tag info">Reserva</span>'}${p.unavailable ? ` <span class="tag bad">${p.unavailable_reason && p.unavailable_reason.startsWith('Suspenso') ? '🟥' : '🤕'} ${esc(p.unavailable_reason || 'Fora')}</span>` : ''}</td>
