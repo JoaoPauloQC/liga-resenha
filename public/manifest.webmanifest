@@ -1,0 +1,19 @@
+{
+  "name": "Liga Resenha",
+  "short_name": "Liga Resenha",
+  "description": "A liga de futebol da resenha: times, mercado em Resenhais e partidas ao vivo.",
+  "lang": "pt-BR",
+  "start_url": "/?app=1",
+  "scope": "/",
+  "id": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0205",
+  "theme_color": "#d72b63",
+  "categories": ["sports", "games"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

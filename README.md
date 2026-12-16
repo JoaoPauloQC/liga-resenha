@@ -47,6 +47,11 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
   - Transmissão (`#/jogo/ID`): Normal (1 min = 1 s), Rápido (3 min = 1 s) ou Direto pro resultado, pausando nos lances importantes.
     Com **ao vivo** marcado, todos assistem juntos e o placar só aparece (e conta na tabela) depois do apito final.
 - **Tabela**: classificação com G6 (verde), playoffs do 7º ao 10º (amarelo) e Z4 (vermelho).
+- **Ajuste de pontos** (*Admin → Pontos*): punição ou bônus (ex.: `-3`) com motivo obrigatório. O ajuste aparece ao lado dos pontos
+  e o motivo fica listado embaixo da tabela; dá para anunciar nas notícias e desfazer depois.
+- **App**: o site é instalável (PWA). No Android/Chrome e no computador aparece **📲 Instalar app** no menu; no iPhone,
+  o mesmo botão explica o *Compartilhar → Adicionar à Tela de Início* do Safari. Abre em tela cheia, com o ícone LR,
+  e o visual carrega mesmo sem internet (os dados da liga sempre vêm ao vivo do servidor).
 
 ## Hospedar para a galera
 

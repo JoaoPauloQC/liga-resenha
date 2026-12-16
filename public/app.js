@@ -11,7 +11,7 @@ async function api(url, opts = {}) {
     headers: opts.body ? { 'Content-Type': 'application/json' } : {},
     body: opts.body ? JSON.stringify(opts.body) : undefined,
     credentials: 'same-origin',
-  });
+  }).catch(() => { throw new Error('Sem conexão com a internet. Tente de novo quando voltar.'); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Algo deu errado.');
   return data;
@@ -149,8 +149,35 @@ function renderNav() {
   } else {
     html += link('entrar', 'Entrar') + `<a class="cta" href="#/cadastro">Criar conta</a>`;
   }
+  if (canInstall()) html += `<a href="#" class="install-link" id="installBtn">📲 Instalar app</a>`;
   const nav = document.getElementById('nav');
   nav.innerHTML = html; nav.classList.remove('open');
+  const ib = document.getElementById('installBtn');
+  if (ib) ib.onclick = (e) => { e.preventDefault(); installApp(); };
+}
+
+// ---------- app instalável (PWA) ----------
+let installPrompt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const canInstall = () => !isStandalone() && (!!installPrompt || isIOS());
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; renderNav(); });
+window.addEventListener('appinstalled', () => { installPrompt = null; renderNav(); toast('App instalado! Procure a Liga Resenha na tela inicial.'); });
+async function installApp() {
+  if (installPrompt) {
+    installPrompt.prompt();
+    await installPrompt.userChoice.catch(() => null);
+    installPrompt = null; renderNav();
+    return;
+  }
+  openModal(`<h2>📲 Instalar a Liga Resenha</h2>
+    <p class="muted">No iPhone/iPad, pelo <b>Safari</b>:</p>
+    <ol class="install-steps"><li>Toque em <b>Compartilhar</b> (o quadrado com a seta ⬆️) na barra do Safari.</li>
+      <li>Role e toque em <b>Adicionar à Tela de Início</b>.</li><li>Toque em <b>Adicionar</b>. O ícone LR aparece junto com os seus apps.</li></ol>
+    <div class="row"><button type="button" class="btn primary" data-close>Entendi</button></div>`);
+}
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 }
 
 const routes = {};
@@ -238,9 +265,19 @@ function standingsTable(rows, compact = false) {
   const zone = (i) => (n >= 10 ? (i < 6 ? 'zone-g6' : i < 10 ? 'zone-po' : 'zone-z4') : '');
   return `<div class="table-wrap"><table>
     <thead><tr><th></th><th>Clube</th><th class="num">P</th><th class="num">J</th><th class="num">V</th><th class="num">E</th><th class="num">D</th>${compact ? '' : '<th class="num">GP</th><th class="num">GC</th>'}<th class="num">SG</th>${compact ? '' : '<th>Últimos</th>'}</tr></thead>
-    <tbody>${rows.map((r, i) => `<tr class="${zone(i)}"><td class="pos-cell">${i + 1}</td><td>${teamChip(r)}</td><td class="num"><b>${r.pts}</b></td><td class="num">${r.j}</td><td class="num">${r.v}</td><td class="num">${r.e}</td><td class="num">${r.d}</td>${compact ? '' : `<td class="num">${r.gp}</td><td class="num">${r.gc}</td>`}<td class="num">${r.sg > 0 ? '+' : ''}${r.sg}</td>${compact ? '' : `<td><span class="form-dots">${r.form.map((f) => `<i class="f-${f}">${f}</i>`).join('')}</span></td>`}</tr>`).join('')}</tbody>
+    <tbody>${rows.map((r, i) => `<tr class="${zone(i)}"><td class="pos-cell">${i + 1}</td><td>${teamChip(r)}</td><td class="num"><b>${r.pts}</b>${r.adj ? `<sup class="adj ${r.adj < 0 ? 'neg' : ''}" title="${esc(r.adjustments.map((a) => `${a.points > 0 ? '+' : ''}${a.points}: ${a.reason}`).join(' · '))}">${r.adj > 0 ? '+' : ''}${r.adj}</sup>` : ''}</td><td class="num">${r.j}</td><td class="num">${r.v}</td><td class="num">${r.e}</td><td class="num">${r.d}</td>${compact ? '' : `<td class="num">${r.gp}</td><td class="num">${r.gc}</td>`}<td class="num">${r.sg > 0 ? '+' : ''}${r.sg}</td>${compact ? '' : `<td><span class="form-dots">${r.form.map((f) => `<i class="f-${f}">${f}</i>`).join('')}</span></td>`}</tr>`).join('')}</tbody>
   </table></div>
+  ${adjustmentsNote(rows, compact)}
   ${n >= 10 ? '<div class="legend"><span><i style="background:var(--green)"></i>G6 — classificados</span><span><i style="background:var(--yellow)"></i>7º ao 10º — playoffs</span><span><i style="background:var(--red)"></i>Z4 — desclassificados</span></div>' : ''}`;
+}
+
+// Punições/bônus de pontos: na tabela completa aparece cada motivo; na compacta, só um aviso.
+function adjustmentsNote(rows, compact) {
+  const list = rows.flatMap((r) => r.adjustments.map((a) => ({ ...a, team: r })));
+  if (!list.length) return '';
+  if (compact) return `<div class="small muted" style="margin-top:8px">* Pontos ajustados pela administração. <a href="#/tabela">Ver motivos</a></div>`;
+  return `<div class="adj-list"><div class="round-title">Ajustes de pontos</div>${list.map((a) => `<div class="adj-row">
+    <span class="adj-pts ${a.points < 0 ? 'neg' : ''}">${a.points > 0 ? '+' : ''}${a.points}</span>${teamChip(a.team)}<span class="adj-reason">${esc(a.reason)}</span></div>`).join('')}</div>`;
 }
 
 function matchRow(m) {
@@ -1336,7 +1373,7 @@ routes.admin = async (tab) => {
   if (needLogin()) return;
   if (!state.me.is_admin) { $app.innerHTML = '<div class="empty">Área restrita ao admin.</div>'; return; }
   if (tab) adminTab = tab;
-  const tabs = [['pendencias', `Pendências${state.pendingAdmin ? ` (${state.pendingAdmin})` : ''}`], ['times', 'Times & Resenhais'], ['jogadores', 'Personagens'], ['partidas', 'Partidas'], ['noticias', 'Notícias'], ['temporadas', 'Temporadas'], ['usuarios', 'Usuários'], ['config', 'Configurações']];
+  const tabs = [['pendencias', `Pendências${state.pendingAdmin ? ` (${state.pendingAdmin})` : ''}`], ['times', 'Times & Resenhais'], ['pontos', 'Pontos'], ['jogadores', 'Personagens'], ['partidas', 'Partidas'], ['noticias', 'Notícias'], ['temporadas', 'Temporadas'], ['usuarios', 'Usuários'], ['config', 'Configurações']];
   $app.innerHTML = `<h1>Painel do Admin</h1><div class="tabs">${tabs.map(([k, l]) => `<button class="${k === adminTab ? 'active' : ''}" onclick="location.hash='#/admin/${k}'">${l}</button>`).join('')}</div><div id="ab"></div>`;
   await adminViews[adminTab](document.getElementById('ab'));
 };
@@ -1410,6 +1447,26 @@ const adminViews = {
         <div class="row"><button class="btn primary" type="submit">Lançar</button><button type="button" class="btn ghost" data-close>Cancelar</button></div></form>`);
       onSubmit(document.getElementById('bf'), async (d) => { await api(`/api/admin/teams/${b.dataset.bal}/balance`, { body: d }); closeModal(); toast('Lançado!'); route(); });
     });
+  },
+
+  async pontos(el) {
+    const [teams, d, st] = await Promise.all([api('/api/teams'), api('/api/admin/points'), api('/api/standings')]);
+    const pts = new Map(st.map((r) => [r.id, r.pts]));
+    el.innerHTML = `<div class="grid g2">
+      <div class="card"><h2>Ajustar pontos — ${esc(d.season)}</h2>
+        <p class="small muted">Punição (ex.: <b>-3</b> por W.O.) ou bônus. O motivo fica visível para todos embaixo da tabela.</p>
+        <form id="pf">
+          <div class="fields"><div><label>Time</label><select name="team_id" required><option value="">— escolha —</option>${teams.map((t) => `<option value="${t.id}">${esc(t.name)} (${pts.get(t.id) ?? 0} pts)</option>`).join('')}</select></div>
+          <div><label>Pontos (negativo tira)</label><input name="points" type="number" min="-99" max="99" value="-3" required></div></div>
+          <div class="field"><label>Motivo / observação</label><input name="reason" maxlength="200" required placeholder="Ex.: escalou jogador suspenso na rodada 4"></div>
+          <label class="check" style="margin:12px 0"><input type="checkbox" name="announce" checked> Anunciar nas notícias</label>
+          <button class="btn primary" type="submit">Aplicar</button>
+        </form></div>
+      <div class="card"><h2>Ajustes da temporada</h2>${d.list.length ? `<div class="adj-list">${d.list.map((a) => `<div class="adj-row">
+          <span class="adj-pts ${a.points < 0 ? 'neg' : ''}">${a.points > 0 ? '+' : ''}${a.points}</span>${teamChip(a.team)}<span class="adj-reason">${esc(a.reason)}<br><time class="small muted">${fmtDate(a.created_at)}</time></span>
+          <button class="btn sm danger" data-undo="${a.id}">Desfazer</button></div>`).join('')}</div>` : '<div class="empty">Nenhum ajuste nesta temporada.</div>'}</div></div>`;
+    onSubmit(document.getElementById('pf'), async (f) => { await api('/api/admin/points', { body: f }); toast('Pontos ajustados!'); route(); });
+    el.querySelectorAll('[data-undo]').forEach((b) => b.onclick = () => { if (confirm('Desfazer este ajuste? Os pontos voltam para a tabela.')) act(() => api(`/api/admin/points/${b.dataset.undo}`, { method: 'DELETE' }), 'Ajuste desfeito'); });
   },
 
   async jogadores(el) {

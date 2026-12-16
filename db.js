@@ -209,9 +209,20 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+-- Ajustes de pontos na tabela (punição -3, bônus...): o motivo aparece para todos.
+CREATE TABLE IF NOT EXISTS point_adjustments (
+  id SERIAL PRIMARY KEY,
+  season TEXT NOT NULL,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  points INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT lr_now()
+);
+CREATE INDEX IF NOT EXISTS point_adjustments_season ON point_adjustments (season, team_id);
 -- O site acessa o banco só pelo servidor; a API pública do Supabase fica sem acesso.
 DO $$ DECLARE t text; BEGIN
-  FOREACH t IN ARRAY ARRAY['users','sessions','teams','players','transfers','admin_requests','ledger','matches','seasons','news','settings'] LOOP
+  FOREACH t IN ARRAY ARRAY['users','sessions','teams','players','transfers','admin_requests','ledger','matches','seasons','news','settings','point_adjustments'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
   END LOOP;
 END $$;

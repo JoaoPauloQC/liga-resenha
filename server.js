@@ -191,6 +191,15 @@ async function standings(season) {
     else if (m.home_goals < m.away_goals) { a.v++; h.d++; a.pts += 3; a.form.push('V'); h.form.push('D'); }
     else { h.e++; a.e++; h.pts++; a.pts++; h.form.push('E'); a.form.push('E'); }
   }
+  // punições/bônus do admin entram nos pontos (e só nos pontos)
+  const adjs = await db.prepare('SELECT id, team_id, points, reason, created_at FROM point_adjustments WHERE season = ? ORDER BY id').all(season);
+  for (const r of rows.values()) { r.adj = 0; r.adjustments = []; }
+  for (const a of adjs) {
+    const r = rows.get(a.team_id);
+    if (!r) continue;
+    r.adj += a.points; r.pts += a.points;
+    r.adjustments.push({ id: a.id, points: a.points, reason: a.reason, created_at: a.created_at });
+  }
   const list = [...rows.values()].map((r) => ({ ...r, sg: r.gp - r.gc, form: r.form.slice(-5) }));
   list.sort((x, y) => y.pts - x.pts || y.v - x.v || y.sg - x.sg || y.gp - x.gp || x.name.localeCompare(y.name));
   return list;
@@ -1311,6 +1320,37 @@ app.post('/api/admin/playoffs/draw', wrap(async (req) => {
     await addNews('info', `Sorteio dos playoffs: ${pool[0].name} x ${pool[1].name} e ${pool[2].name} x ${pool[3].name}.`);
   })();
   return { pairs: [[pool[0].name, pool[1].name], [pool[2].name, pool[3].name]] };
+}));
+
+// Ajustes de pontos na classificação (ex.: -3 por W.O.), sempre com motivo.
+app.get('/api/admin/points', wrap(async (req) => {
+  needAdmin(req);
+  const season = str(req.query.season, 10) || await getSetting('season');
+  const teams = await teamMap();
+  const rows = await db.prepare('SELECT * FROM point_adjustments WHERE season = ? ORDER BY id DESC').all(season);
+  return { season, list: rows.map((a) => ({ ...a, team: teams.get(a.team_id) || null })) };
+}));
+app.post('/api/admin/points', wrap(async (req) => {
+  needAdmin(req);
+  const t = await getTeam(int(req.body.team_id));
+  if (!t) fail(400, 'Escolha o time.');
+  const points = int(req.body.points);
+  if (!points) fail(400, 'Informe os pontos (ex.: -3 para tirar, 2 para dar).');
+  if (Math.abs(points) > 99) fail(400, 'Ajuste grande demais.');
+  const reason = str(req.body.reason, 200);
+  if (!reason) fail(400, 'Escreva o motivo: ele aparece na tabela.');
+  const season = str(req.body.season, 10) || await getSetting('season');
+  await db.transaction(async () => {
+    await db.prepare('INSERT INTO point_adjustments (season, team_id, points, reason, created_by) VALUES (?,?,?,?,?)').run(season, t.id, points, reason, req.user.id);
+    if (req.body.announce) {
+      const n = Math.abs(points), pl = n === 1 ? 'ponto' : 'pontos';
+      await addNews('info', `${t.emoji} ${t.name} ${points < 0 ? `perde ${n} ${pl}` : `ganha ${n} ${pl}`} na tabela da ${season} — ${reason}.`);
+    }
+  })();
+}));
+app.delete('/api/admin/points/:id', wrap(async (req) => {
+  needAdmin(req);
+  await db.prepare('DELETE FROM point_adjustments WHERE id = ?').run(int(req.params.id));
 }));
 
 app.post('/api/admin/news', wrap(async (req) => {
