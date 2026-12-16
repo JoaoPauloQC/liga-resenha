@@ -777,6 +777,126 @@ const EV_ICON = { goal: '⚽', red: '🟥', yellow: '🟨', injury: '🤕', sub:
   half: '⏸', end: '🏁', kickoff: '▶', second: '▶', added: '⏱', shootGoal: '✅', shootMiss: '❌', shootoutStart: '🎯', shootoutEnd: '🏆', shot: '👟', info: '·' };
 const clockOf = (e) => (e.min === 120 ? 'Pên.' : e.add ? `${e.min}+${e.add}'` : `${e.min}'`);
 
+// Campo ao vivo: titulares como botõezinhos, a bola reage a cada lance da narração.
+// O mandante ataca para a direita. É só ilustração: o resultado vem do motor, não daqui.
+function makeLivePitch(el, m, sim) {
+  const other = (s) => (s === 'home' ? 'away' : 'home');
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  // profundidade 0 = próprio gol, 100 = gol adversário; vira coordenada de tela conforme o lado
+  const X = (side, depth) => (side === 'home' ? depth : 100 - depth);
+  el.innerHTML = `<div class="lp"><div class="lp-lines"><i class="lp-mid"></i><i class="lp-circle"></i><i class="lp-box l"></i><i class="lp-box r"></i><i class="lp-goal l"></i><i class="lp-goal r"></i></div>
+    <div class="lp-ball"></div><div class="lp-flash"></div><div class="lp-cap"></div></div>`;
+  const root = el.querySelector('.lp'), ball = root.querySelector('.lp-ball'), flash = root.querySelector('.lp-flash'), cap = root.querySelector('.lp-cap');
+  const dots = { home: [], away: [] };
+  for (const side of ['home', 'away']) {
+    const team = m[side];
+    const slots = FORMATIONS[sim.formations?.[side]] || FORMATIONS['4-3-3'];
+    const used = new Set();
+    for (const p of (sim.lineups?.[side] || []).filter((x) => x.starter !== false)) {
+      const want = p.slot || p.position;
+      let i = slots.findIndex((s, k) => !used.has(k) && s.pos === want);
+      if (i < 0) i = slots.findIndex((s, k) => !used.has(k));
+      used.add(i);
+      const s = slots[i] || { x: 50, y: 50, pos: want };
+      const lat = side === 'home' ? s.x : 100 - s.x;
+      const d = { side, name: p.name, gk: s.pos === 'GOL', depth: 4 + (100 - s.y) * 0.44, top: 7 + lat * 0.86, jx: 0, jy: 0, out: false, el: document.createElement('div') };
+      d.el.className = 'lp-dot';
+      d.el.style.setProperty('--c1', team.color1); d.el.style.setProperty('--c2', team.color2);
+      d.el.innerHTML = `<b>${esc(s.pos === 'GOL' ? 'G' : '')}</b><span>${esc(p.name)}</span>`;
+      root.appendChild(d.el);
+      dots[side].push(d);
+    }
+  }
+  let poss = null, playing = true, speed = 1, timers = [], busyUntil = 0;
+  const busy = (ms) => { busyUntil = Date.now() + ms / speed; };
+  const later = (fn, ms) => timers.push(setTimeout(fn, ms / speed));
+  const clearLater = () => { timers.forEach(clearTimeout); timers = []; };
+  const dotPos = (d) => {
+    const push = poss === d.side ? (d.gk ? 4 : 10) : poss ? (d.gk ? 0 : -5) : 0;
+    return { left: X(d.side, clamp(d.depth + push + d.jx, 2, 96)), top: clamp(d.top + d.jy, 4, 96) };
+  };
+  const place = () => { for (const side of ['home', 'away']) for (const d of dots[side]) { const p = dotPos(d); d.el.style.left = p.left + '%'; d.el.style.top = p.top + '%'; d.el.classList.toggle('out', d.out); } };
+  const setBall = (left, top, fast) => { ball.classList.toggle('fast', !!fast); ball.style.left = left + '%'; ball.style.top = top + '%'; };
+  const ballTo = (d, fast) => { if (d) { const p = dotPos(d); setBall(p.left + (d.side === 'home' ? 1.2 : -1.2), p.top + 1.5, fast); } };
+  const onField = (side) => dots[side].filter((d) => !d.out);
+  const byName = (side, text) => {
+    if (!text) return null;
+    const list = side ? onField(side) : [...onField('home'), ...onField('away')];
+    return list.slice().sort((a, b) => b.name.length - a.name.length).find((d) => text.includes(d.name)) || null;
+  };
+  const pulse = (d) => {
+    if (!d) return;
+    d.el.classList.remove('act'); void d.el.offsetWidth; d.el.classList.add('act');
+    clearTimeout(d.pulseT); d.pulseT = setTimeout(() => d.el.classList.remove('act'), 1600);
+  };
+  const gkOf = (side) => onField(side).find((d) => d.gk) || null;
+  const center = () => { poss = null; dots.home.concat(dots.away).forEach((d) => { d.jx = 0; d.jy = 0; }); place(); setBall(50, 50); };
+  const showFlash = (txt, ms = 1600) => { flash.textContent = txt; flash.classList.add('on'); later(() => flash.classList.remove('on'), ms); };
+
+  // movimento de fundo: todo mundo se mexe um pouco e a bola roda entre quem tem a posse
+  const ambient = setInterval(() => {
+    if (!document.body.contains(root)) { clearInterval(ambient); return; }
+    if (!playing) return;
+    for (const d of dots.home.concat(dots.away)) { d.jx = clamp(d.jx + rnd(-2, 2), -4, 4); d.jy = clamp(d.jy + rnd(-2, 2), -4, 4); }
+    place();
+    if (poss && Date.now() > busyUntil) { const c = onField(poss).filter((d) => !d.gk); ballTo(c[Math.floor(Math.random() * c.length)]); }
+  }, 1100);
+
+  // um chute: bola sai do finalizador e vai pro destino
+  const shot = (att, e, target) => {
+    poss = att; place();
+    const shooter = byName(att, e.player || e.text) || onField(att).filter((d) => !d.gk).sort((a, b) => b.depth - a.depth)[0];
+    pulse(shooter); ballTo(shooter, true);
+    busy(1400);
+    later(() => { setBall(...target(), true); }, 450);
+  };
+
+  function event(e, animate) {
+    // o que muda o campo acontece sempre; a animação só no lance mais recente
+    if (e.type === 'sub') { const d = byName(e.side, e.out); if (d) { d.name = e.in; d.el.querySelector('span').textContent = e.in; if (animate) pulse(d); } }
+    if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { d.out = true; place(); } }
+    if (!animate) return;
+    clearLater();
+    cap.textContent = `${clockOf(e)} ${EV_ICON[e.type] || ''} ${e.text}`.slice(0, 140);
+    const side = e.side, opp = side ? other(side) : null;
+    switch (e.type) {
+      case 'kickoff': case 'second': center(); break;
+      case 'half': case 'end': case 'shootoutEnd': center(); break;
+      case 'goal': {
+        if (e.own) { const og = byName(opp, e.player); pulse(og); poss = side; place(); ballTo(og, true); later(() => setBall(X(side, 99.3), 50, true), 400); }
+        else shot(side, e, () => [X(side, 99.3), rnd(45, 55)]);
+        busy(2800);
+        later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 650);
+        later(() => center(), 2600);
+        break;
+      }
+      case 'save': shot(side, e, () => { const g = gkOf(opp); const p = g ? dotPos(g) : { left: X(side, 96), top: 50 }; return [p.left, p.top]; }); later(() => pulse(gkOf(opp)), 500); break;
+      case 'miss': case 'shot':
+        // chute travado pela zaga para na entrada da área; os outros saem pela linha de fundo
+        if (/bloque|trava/i.test(e.text)) shot(side, e, () => [X(side, rnd(78, 85)), rnd(35, 65)]);
+        else shot(side, e, () => [X(side, rnd(96.5, 98.5)), Math.random() < 0.5 ? rnd(18, 36) : rnd(64, 82)]);
+        break;
+      case 'woodwork': shot(side, e, () => [X(side, 98.6), Math.random() < 0.5 ? 41.5 : 58.5]); break;
+      case 'penalty': poss = side; place(); busy(2500); setBall(X(side, 88), 50, true); pulse(byName(opp, e.text)); break;
+      case 'penMiss': shot(side, e, () => [X(side, 99.5), rnd(20, 30)]); break;
+      case 'penSave': shot(opp, e, () => { const g = gkOf(side); const p = g ? dotPos(g) : { left: X(opp, 96), top: 50 }; return [p.left, p.top]; }); later(() => pulse(gkOf(side)), 500); break;
+      case 'shootGoal': case 'shootMiss': poss = null; place(); busy(1500); setBall(X(side, 88), 50, true);
+        later(() => setBall(X(side, 99.3), e.type === 'shootGoal' ? 50 : rnd(20, 30), true), 400); break;
+      case 'yellow': case 'red': case 'injury': pulse(byName(side, e.player || e.text)); break;
+      case 'info': if (side) { poss = side; place(); const d = byName(side, e.text); if (d) { pulse(d); ballTo(d); } } break;
+      default: break;
+    }
+  }
+  center();
+  return {
+    event,
+    setPlaying(v) { playing = v; },
+    setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; },
+    stop() { clearLater(); center(); },
+  };
+}
+
 routes.jogo = async (id) => {
   stopWatch();
   const first = await api(`/api/matches/${id}/watch`);
@@ -796,6 +916,7 @@ routes.jogo = async (id) => {
         <a class="bc-team" href="#/time/${m.away.id}">${shield(m.away, 'lg')}<b>${esc(m.away.name)}</b></a>
       </div>
       <div class="bc-bar"><i id="bcBar"></i></div>
+      <div id="bcPitch" class="bc-pitch"></div>
       <div class="row" id="bcCtrl" style="justify-content:center;margin-top:12px">
         <button class="btn sm" data-speed="normal">Normal</button><button class="btn sm" data-speed="rapido">Rápido</button>
         <button class="btn sm" data-speed="direto">Direto pro resultado</button><button class="btn sm ghost" id="bcPause">⏸ Pausar</button></div>
@@ -818,6 +939,7 @@ routes.jogo = async (id) => {
       <table>${starters.map(row).join('')}${subs.length ? `<tr><td colspan="3" class="small muted">Entraram</td></tr>${subs.map(row).join('')}` : ''}</table></div>`;
   }).join('');
   $('bcLineups').innerHTML = lineupsHtml(false);
+  let pitch = makeLivePitch($('bcPitch'), m, st.sim);
 
   const evHtml = (e) => {
     const side = e.side ? m[e.side] : null;
@@ -826,7 +948,10 @@ routes.jogo = async (id) => {
   };
   const showUpTo = (n) => {
     const evs = st.events;
+    const from = st.idx;
     while (st.idx < n && st.idx < evs.length) { feed.insertAdjacentHTML('afterbegin', evHtml(evs[st.idx])); st.idx++; }
+    // campo: aplica tudo que saiu (substituições, expulsões) e anima só o lance mais recente
+    for (let k = from; k < st.idx; k++) pitch.event(evs[k], k === st.idx - 1);
     const lastE = evs[st.idx - 1];
     if (lastE) {
       $('bcScore').textContent = `${lastE.score[0]} – ${lastE.score[1]}`;
@@ -835,7 +960,7 @@ routes.jogo = async (id) => {
   };
   const setClock = (minute) => { $('bcClock').textContent = minute; };
   const finish = () => {
-    st.done = true; stopWatch();
+    st.done = true; stopWatch(); pitch.stop();
     const sim = st.sim; const s = sim.stats;
     if (!s) return; // ao vivo acabou: recarrega para pegar estatísticas
     showUpTo(st.events.length);
@@ -893,7 +1018,7 @@ routes.jogo = async (id) => {
   // ----- replay: velocidade escolhida pelo torcedor -----
   let offsets = LREngine.schedule(st.events, 'normal');
   const total = () => offsets[offsets.length - 1] || 1;
-  const markSpeed = () => document.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('primary', b.dataset.speed === st.speed));
+  const markSpeed = () => { pitch.setSpeed(st.speed); document.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('primary', b.dataset.speed === st.speed)); };
   const loop = () => {
     if (!location.hash.startsWith(`#/jogo/${id}`)) return;
     const now = Date.now();
@@ -917,7 +1042,7 @@ routes.jogo = async (id) => {
   };
   document.querySelectorAll('[data-speed]').forEach((b) => b.onclick = () => {
     if (st.done) { // recomeçar
-      st.done = false; st.idx = 0; st.t = 0; feed.innerHTML = ''; $('bcStats').classList.add('hidden'); $('bcLineups').innerHTML = lineupsHtml(false); $('bcStatus').innerHTML = '';
+      st.done = false; st.idx = 0; st.t = 0; feed.innerHTML = ''; pitch = makeLivePitch($('bcPitch'), m, st.sim); $('bcStats').classList.add('hidden'); $('bcLineups').innerHTML = lineupsHtml(false); $('bcStatus').innerHTML = '';
       if (b.dataset.speed === 'direto') { finish(); return; }
       st.speed = b.dataset.speed; offsets = LREngine.schedule(st.events, st.speed); markSpeed(); st.playing = true; st.last = Date.now(); watchTimer = setTimeout(loop, 60); return;
     }
@@ -925,7 +1050,7 @@ routes.jogo = async (id) => {
     const newOff = LREngine.schedule(st.events, b.dataset.speed);
     st.t = st.idx ? newOff[st.idx - 1] : 0; offsets = newOff; st.speed = b.dataset.speed; markSpeed();
   });
-  $('bcPause').onclick = () => { st.playing = !st.playing; $('bcPause').textContent = st.playing ? '⏸ Pausar' : '▶ Continuar'; st.last = Date.now(); };
+  $('bcPause').onclick = () => { st.playing = !st.playing; pitch.setPlaying(st.playing); $('bcPause').textContent = st.playing ? '⏸ Pausar' : '▶ Continuar'; st.last = Date.now(); };
   markSpeed();
   $('bcStatus').innerHTML = '<span class="tag info">Replay</span>';
   watchTimer = setTimeout(loop, 60);
