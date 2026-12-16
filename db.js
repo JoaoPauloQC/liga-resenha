@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS matches (
   news_done INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS matches_season ON matches (season, stage, round);
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS created_by INTEGER;
 CREATE TABLE IF NOT EXISTS seasons (
   edition TEXT PRIMARY KEY,
   ord INTEGER NOT NULL,

@@ -92,7 +92,8 @@ function viewPlayerModal(p) {
 const shield = (t, size = '') => t && t.logo_v ? `<img class="crest ${size}" src="/api/teams/${t.id}/logo?v=${t.logo_v}" alt="${esc(t.name)}" loading="lazy">` : t ? `<span class="shield ${size}" style="background:linear-gradient(135deg, ${esc(t.color1)} 0 55%, ${esc(t.color2)} 55%)">${esc(t.emoji)}</span>` : `<span class="shield ${size}" style="background:#26365c">—</span>`;
 const teamChip = (t, size = 'sm') => t ? `<a class="team-chip" href="#/time/${t.id}">${shield(t, size)}<span>${esc(t.name)}</span></a>` : '<span class="muted">Sem clube</span>';
 const fmtDate = (s) => { if (!s) return ''; const d = new Date(s.replace(' ', 'T') + 'Z'); return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
-const STAGES = { liga: 'Fase de liga', playoff: 'Playoffs', quartas: 'Quartas de final', semi: 'Semifinal', final: 'Final' };
+const STAGES = { liga: 'Fase de liga', playoff: 'Playoffs', quartas: 'Quartas de final', semi: 'Semifinal', final: 'Final', amistoso: 'Amistoso' };
+const LEAGUE_STAGES = Object.entries(STAGES).filter(([k]) => k !== 'amistoso');
 const STATUS = {
   aguardando_dono: ['Aguardando o dono', 'warn'], aguardando_admin: ['Aguardando admin', 'info'], concluida: ['Concluída', 'ok'],
   recusada: ['Recusada', 'bad'], cancelada: ['Cancelada', ''], vetada: ['Vetada pelo admin', 'bad'],
@@ -139,7 +140,7 @@ async function refreshMe() {
 function renderNav() {
   const cur = location.hash.split('/')[1] || '';
   const link = (h, label, extra = '') => `<a href="#/${h}" class="${cur === h.split('/')[0] ? 'active' : ''}">${label}${extra}</a>`;
-  let html = link('', 'Início') + link('times', 'Times') + link('mercado', 'Mercado') + link('tabela', 'Tabela') + link('historia', 'História');
+  let html = link('', 'Início') + link('times', 'Times') + link('mercado', 'Mercado') + link('tabela', 'Tabela') + link('amistosos', 'Amistosos') + link('historia', 'História');
   if (state.me) {
     if (state.myTeam) html += link(`time/${state.myTeam.id}`, 'Meu time');
     html += link('negociacoes', 'Negociações', state.pendingOffers ? `<span class="badge">${state.pendingOffers}</span>` : '');
@@ -207,10 +208,11 @@ routes[''] = async () => {
         ${standingsTable(d.standings, true)}
       </div>
       <div class="card">
-        <div class="card-head"><h2>Jogos</h2></div>
-        ${d.recent.length ? `<div class="round-title">Últimos resultados</div>${d.recent.map(matchRow).join('')}` : ''}
-        ${d.upcoming.length ? `<div class="round-title">Próximos</div>${d.upcoming.map(matchRow).join('')}` : ''}
-        ${!d.recent.length && !d.upcoming.length ? `<div class="empty">A tabela da ${esc(s.season)} ainda não foi divulgada.</div>` : ''}
+        <div class="card-head"><h2>${d.round ? `Rodada ${d.round.n} <span class="small muted">de ${d.round.total}</span>` : 'Jogos'}</h2><a class="btn sm ghost" href="#/tabela">Todas as rodadas →</a></div>
+        ${d.round ? `${d.round.finished ? '<div class="small muted" style="margin-bottom:6px">Fase de liga encerrada.</div>' : ''}${d.round.matches.map(matchRow).join('')}` : ''}
+        ${d.upcoming.length ? `<div class="round-title">Mata-mata</div>${d.upcoming.map(matchRow).join('')}` : ''}
+        ${d.recent.filter((m) => !d.round || m.round !== d.round.n || m.stage !== 'liga').length ? `<div class="round-title">Últimos resultados</div>${d.recent.filter((m) => !d.round || m.round !== d.round.n || m.stage !== 'liga').map(matchRow).join('')}` : ''}
+        ${!d.round && !d.recent.length && !d.upcoming.length ? `<div class="empty">A tabela da ${esc(s.season)} sai sozinha quando houver pelo menos 2 times com 11 jogadores.</div>` : ''}
       </div>
     </div>
     <div class="stack">
@@ -1060,8 +1062,9 @@ routes.jogo = async (id) => {
 routes.tabela = async () => {
   const [st, matches, settings, stats] = await Promise.all([api('/api/standings'), api('/api/matches'), api('/api/settings'), api('/api/stats')]);
   const groups = new Map();
+  const curRound = (matches.find((m) => m.stage === 'liga' && (!m.played || m.live)) || {}).round;
   for (const m of matches) {
-    const key = m.stage === 'liga' ? (m.round ? `Rodada ${m.round}` : 'Fase de liga') : STAGES[m.stage] || m.stage;
+    const key = m.stage === 'liga' ? (m.round ? `Rodada ${m.round}${m.round === curRound ? ' · atual' : ''}` : 'Fase de liga') : STAGES[m.stage] || m.stage;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(m);
   }
@@ -1072,7 +1075,38 @@ routes.tabela = async () => {
         </tbody></table>` : '<div class="empty">Sem gols registrados ainda.</div>'}
         ${stats.expulsos.length ? `<h3 style="margin-top:18px">🟥 Expulsões</h3><table>${stats.expulsos.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.team ? teamChip(r.team) : ''}</td><td class="num">${r.vermelhos}</td></tr>`).join('')}</table>` : ''}
       </div></div>
-    <div class="card"><h2>Jogos</h2>${groups.size ? [...groups].map(([k, ms]) => `<div class="round-title">${esc(k)}</div>${ms.map(matchRow).join('')}`).join('') : '<div class="empty">Tabela ainda não divulgada.</div>'}</div></div>`;
+    <div class="card"><h2>Jogos</h2>${groups.size ? [...groups].map(([k, ms]) => `<div class="round-title ${k.endsWith('atual') ? 'cur' : ''}" ${k.endsWith('atual') ? 'id="rodada-atual"' : ''}>${esc(k)}</div>${ms.map(matchRow).join('')}`).join('') : '<div class="empty">A tabela sai sozinha quando houver pelo menos 2 times com 11 jogadores.</div>'}</div></div>`;
+  const cur = document.getElementById('rodada-atual');
+  if (cur && curRound > 1) cur.scrollIntoView({ block: 'start' });
+};
+
+// ---------- AMISTOSOS ----------
+routes.amistosos = async () => {
+  const [teams, list] = await Promise.all([api('/api/teams'), api('/api/friendlies')]);
+  const ok = teams.filter((t) => t.n_players >= 7);
+  const mine = state.myTeam?.id;
+  const opts = (sel) => ok.map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)} (${t.n_players} jog. · média ${t.avg_overall ?? '—'})</option>`).join('');
+  const other = (ok.find((t) => t.id !== mine) || {}).id;
+  $app.innerHTML = `<h1>Amistosos</h1>
+    <div class="grid g2"><div class="card">
+      <h2>Marcar amistoso</h2>
+      <p class="small muted">Jogo-treino pra testar escalação e o motor. <b>Não conta</b> na tabela nem na artilharia, não gera notícia e não deixa ninguém lesionado ou suspenso para os jogos de verdade. Cada time usa a escalação salva.</p>
+      ${!state.me ? '<div class="notice">Entre na sua conta para marcar amistosos.</div>' : ok.length < 2 ? '<div class="notice">Precisa de pelo menos 2 times com 7 jogadores disponíveis.</div>' : `
+      <form id="ff"><div class="fields">
+        <div><label>Mandante</label><select name="home_id">${opts(mine || ok[0].id)}</select></div>
+        <div><label>Visitante</label><select name="away_id">${opts(mine ? other : ok[1].id)}</select></div></div>
+        <label class="check" style="margin-top:12px"><input type="checkbox" name="live"> Ao vivo (todo mundo assiste junto, placar escondido)</label>
+        <button class="btn primary" type="submit" style="margin-top:12px">⚽ Jogar</button></form>`}
+    </div>
+    <div class="card"><h2>Últimos amistosos</h2>${list.length ? list.map((m) => `<div class="row" style="flex-wrap:nowrap;align-items:center">
+        <div style="flex:1">${matchRow({ ...m, events: null })}</div>${m.mine ? `<button class="btn sm ghost" data-fdel="${m.id}" title="Apagar">✕</button>` : ''}</div>`).join('') : '<div class="empty">Nenhum amistoso ainda.</div>'}</div></div>`;
+  const f = document.getElementById('ff');
+  if (f) onSubmit(f, async (d) => {
+    if (d.home_id === d.away_id) throw new Error('Escolha dois times diferentes.');
+    const r = await api('/api/friendlies', { body: { home_id: +d.home_id, away_id: +d.away_id, live: !!f.live.checked } });
+    location.hash = `#/jogo/${r.id}`;
+  });
+  document.querySelectorAll('[data-fdel]').forEach((b) => b.onclick = () => act(() => api(`/api/friendlies/${b.dataset.fdel}`, { method: 'DELETE' }), 'Amistoso apagado'));
 };
 
 // ---------- HISTÓRIA ----------
@@ -1254,7 +1288,8 @@ const adminViews = {
   },
 
   async partidas(el) {
-    const [teams, matches, settings] = await Promise.all([api('/api/teams'), api('/api/matches'), api('/api/settings')]);
+    const [teams, matches, settings, sch] = await Promise.all([api('/api/teams'), api('/api/matches'), api('/api/settings'), api('/api/admin/schedule')]);
+    const apt = sch.teams.filter((t) => t.n >= sch.min), out = sch.teams.filter((t) => t.n < sch.min);
     const opts = teams.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
     const keyOf = (m) => (m.stage === 'liga' ? (m.round ? `Rodada ${m.round}` : 'Fase de liga') : STAGES[m.stage]);
     const groupKeys = [...new Set(matches.map(keyOf))];
@@ -1267,13 +1302,20 @@ const adminViews = {
         <div class="row" style="margin-top:10px"><label style="margin:0">Temporada</label><input id="pseason" value="${esc(settings.season)}" style="width:90px"><button class="btn primary" id="pparse">Ler resultados</button></div>
         <div id="ppreview"></div></div>
       <div class="grid g2"><div class="stack">
-      <div class="card"><h2>Gerar tabela da ${esc(settings.season)}</h2><p class="small muted">Sorteia turno e returno entre todos os times ativos (${teams.length} times).</p>
+      <div class="card"><h2>Tabela da ${esc(settings.season)}</h2>
+        <label class="check"><input type="checkbox" id="gauto" ${sch.auto ? 'checked' : ''}> <b>Tabela automática</b></label>
+        <p class="small muted">${sch.auto ? (sch.started ? 'A fase de liga já começou: a tabela está congelada.' : `Sorteia turno e returno sozinha entre os times com ${sch.min}+ jogadores, e sorteia de novo se entrar ou sair time, até o primeiro jogo ser disputado.`) : 'Desligada: a tabela só muda quando você gerar abaixo.'}</p>
+        <div class="small" style="margin:6px 0"><b>Na tabela (${apt.length}):</b> ${apt.map((t) => esc(t.name)).join(', ') || '—'}</div>
+        ${out.length ? `<div class="small muted" style="margin-bottom:8px"><b>De fora, menos de ${sch.min} jogadores:</b> ${out.map((t) => `${esc(t.name)} (${t.n})`).join(', ')}</div>` : ''}
+        <details style="margin-top:8px"><summary class="small">Gerar na mão (desliga o automático)</summary>
+        <label class="check"><input type="checkbox" id="gall"> Incluir todos os times aprovados, mesmo sem elenco (${teams.length})</label>
         <label class="check"><input type="checkbox" id="gsingle"> Só turno (sem returno)</label>
         <label class="check"><input type="checkbox" id="gforce"> Substituir os jogos da fase de liga já existentes</label>
-        <div class="row" style="margin-top:10px"><button class="btn primary" id="gen">Gerar tabela</button><button class="btn" id="draw">Sortear playoffs (7º–10º)</button></div></div>
+        <div class="row" style="margin-top:10px"><button class="btn primary" id="gen">Gerar tabela</button></div></details>
+        <div class="row" style="margin-top:10px"><button class="btn" id="draw">Sortear playoffs (7º–10º)</button></div></div>
       <div class="card"><h2>Adicionar jogo</h2><form id="mf"><div class="fields">
         <div><label>Mandante</label><select name="home_id">${opts}</select></div><div><label>Visitante</label><select name="away_id">${opts}</select></div></div>
-        <div class="fields" style="margin-top:12px"><div><label>Fase</label><select name="stage">${Object.entries(STAGES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div><div><label>Rodada / jogo nº</label><input name="round" type="number" value="1" min="1"></div></div>
+        <div class="fields" style="margin-top:12px"><div><label>Fase</label><select name="stage">${LEAGUE_STAGES.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div><div><label>Rodada / jogo nº</label><input name="round" type="number" value="1" min="1"></div></div>
         <button class="btn primary" type="submit" style="margin-top:12px">Adicionar</button></form></div></div>
       <div class="card"><h2>⚡ Simular jogos</h2>
         <p class="small muted">O motor da Liga Resenha usa as escalações salvas (overall, posição, lesionados e suspensos) e a forma do dia. Pode dar zebra.</p>
@@ -1305,7 +1347,7 @@ const adminViews = {
         pv.innerHTML = `<div style="margin-top:14px">${items.map((it, i) => `<div class="offer" data-it="${i}">
           <div class="row"><label class="check" style="margin:0"><input type="checkbox" data-use ${it.status === 'agendado' || it.status === 'novo' ? 'checked' : ''}> Lançar</label>
             <span class="tag ${ST[it.status][1]}">${ST[it.status][0]}${it.match_id && it.round ? ` · R${it.round}` : ''}</span><span class="spacer"></span>
-            <select data-stage style="width:auto">${Object.entries(STAGES).map(([k, v]) => `<option value="${k}" ${k === it.stage ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+            <select data-stage style="width:auto">${LEAGUE_STAGES.map(([k, v]) => `<option value="${k}" ${k === it.stage ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
           <div class="row" style="margin-top:8px;flex-wrap:nowrap">
             <select data-home style="min-width:0">${it.home ? '' : `<option value="">? ${esc(it.raw_home)}</option>`}${teamSel(it.home?.id)}</select>
             <input data-hg type="number" min="0" value="${it.home_goals}" style="width:56px"> x <input data-ag type="number" min="0" value="${it.away_goals}" style="width:56px">
@@ -1344,7 +1386,8 @@ const adminViews = {
       location.hash = `#/jogo/${b.dataset.sim}`;
     }));
     el.querySelectorAll('[data-unsim]').forEach((b) => b.onclick = () => { if (confirm('Desfazer o resultado? Lesões e suspensões geradas nele também são desfeitas.')) act(() => api(`/api/admin/matches/${b.dataset.unsim}/unsimulate`, { method: 'POST' }), 'Resultado desfeito'); });
-    document.getElementById('gen').onclick = () => act(() => api('/api/admin/matches/generate', { body: { single: document.getElementById('gsingle').checked, force: document.getElementById('gforce').checked } }), 'Tabela gerada!');
+    document.getElementById('gen').onclick = () => act(() => api('/api/admin/matches/generate', { body: { single: document.getElementById('gsingle').checked, force: document.getElementById('gforce').checked, all: document.getElementById('gall').checked } }), 'Tabela gerada!');
+    document.getElementById('gauto').onchange = (e) => act(() => api('/api/admin/settings', { body: { auto_schedule: e.target.checked ? '1' : '0' } }), e.target.checked ? 'Tabela automática ligada' : 'Tabela automática desligada');
     document.getElementById('draw').onclick = () => { if (confirm('Sortear os confrontos dos playoffs com a classificação atual?')) act(() => api('/api/admin/playoffs/draw', { method: 'POST' }), 'Playoffs sorteados!'); };
     onSubmit(document.getElementById('mf'), async (d) => { await api('/api/admin/matches', { body: d }); toast('Jogo adicionado'); route(); });
     el.querySelectorAll('[data-msave]').forEach((b) => b.onclick = () => {

@@ -281,7 +281,8 @@ async function simulateMatch(matchId, live, liveStart) {
     if (m.played) fail(400, 'Essa partida já tem resultado.');
     // mata-mata: ida e volta somam; final ou volta empatada vai pros pênaltis
     let aggregate = { home: 0, away: 0 }, needsWinner = false;
-    if (m.stage !== 'liga') {
+    const friendly = m.stage === 'amistoso';
+    if (m.stage !== 'liga' && !friendly) {
       const first = await db.prepare(`SELECT * FROM matches WHERE season = ? AND stage = ? AND played = 1 AND id <> ? AND home_id = ? AND away_id = ?`)
         .get(m.season, m.stage, m.id, m.away_id, m.home_id);
       if (first) { aggregate = { home: first.away_goals, away: first.home_goals }; needsWinner = true; }
@@ -298,20 +299,24 @@ async function simulateMatch(matchId, live, liveStart) {
     sim.formations = { home: home.formation, away: away.formation };
     sim.aggregate = needsWinner ? aggregate : null;
     // lesões e suspensões: quem já estava fora cumpre 1 jogo; os novos ficam de fora
+    // (amistoso é só teste: não tira ninguém dos jogos de verdade)
+    if (friendly) sim.prevAvail = [];
+    else {
     const affected = await db.prepare('SELECT id, unavailable, unavailable_reason FROM players WHERE team_id IN (?, ?)').all(m.home_id, m.away_id);
     sim.prevAvail = affected.map((p) => [p.id, p.unavailable, p.unavailable_reason]);
     await db.prepare("UPDATE players SET unavailable = unavailable - 1, unavailable_reason = CASE WHEN unavailable - 1 <= 0 THEN NULL ELSE unavailable_reason END WHERE team_id IN (?, ?) AND unavailable > 0").run(m.home_id, m.away_id);
     const setOut = db.prepare('UPDATE players SET unavailable = GREATEST(unavailable, ?), unavailable_reason = ? WHERE id = ?');
     for (const i of sim.injuries) if (typeof i.id === 'number') await setOut.run(i.matches, `Lesionado (${i.matches} jogo${i.matches > 1 ? 's' : ''})`, i.id);
     for (const s2 of sim.suspensions) if (typeof s2.id === 'number') await setOut.run(s2.matches, `Suspenso (${s2.matches} jogo${s2.matches > 1 ? 's' : ''})`, s2.id);
+    }
     const h = await getTeam(m.home_id), a = await getTeam(m.away_id);
     const headline = autoHeadline(sim, h, a);
     const start = live ? (liveStart || Date.now() + 5000) : null;
     const sched = Engine.schedule(sim.events, 'normal');
     const end = live ? start + sched[sched.length - 1] + 4000 : null;
     await db.prepare(`UPDATE matches SET home_goals = ?, away_goals = ?, played = 1, events = ?, headline = ?, sim = ?, seed = ?, live_start = ?, live_end = ?, news_done = ? WHERE id = ?`)
-      .run(sim.score.home, sim.score.away, Engine.eventsText(sim) || null, headline, JSON.stringify(sim), seed, start, end, live ? 0 : 1, m.id);
-    if (!live) await addNews('resultado', `${h.emoji} ${h.name} ${sim.score.home} x ${sim.score.away} ${a.name} ${a.emoji} — ${headline}`);
+      .run(sim.score.home, sim.score.away, Engine.eventsText(sim) || null, headline, JSON.stringify(sim), seed, start, end, live && !friendly ? 0 : 1, m.id);
+    if (!live && !friendly) await addNews('resultado', `${h.emoji} ${h.name} ${sim.score.home} x ${sim.score.away} ${a.name} ${a.emoji} — ${headline}`);
     return { score: sim.score, live };
   })();
 }
@@ -400,9 +405,10 @@ app.get('/api/overview', wrap(async (req) => {
   const season = await getSetting('season');
   await flushLiveNews();
   const now = Date.now();
+  await ensureLeagueSchedule();
   const [recent, upcoming, transfers, richest, settings, table, news, seasons, forSale, teams] = await Promise.all([
-    db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND played = 1 AND (live_end IS NULL OR live_end <= ?) ORDER BY COALESCE(live_end, 0) DESC, id DESC LIMIT 8`).all(season, now),
-    db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND (played = 0 OR live_end > ?) ORDER BY live_end IS NULL, round, id LIMIT 8`).all(season, now),
+    db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND stage <> 'amistoso' AND played = 1 AND (live_end IS NULL OR live_end <= ?) ORDER BY COALESCE(live_end, 0) DESC, id DESC LIMIT 8`).all(season, now),
+    db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND stage NOT IN ('amistoso', 'liga') AND (played = 0 OR live_end > ?) ORDER BY live_end IS NULL, round, id LIMIT 8`).all(season, now),
     db.prepare("SELECT * FROM transfers WHERE status = 'concluida' ORDER BY updated_at DESC, id DESC LIMIT 8").all().then(transferViews),
     db.prepare("SELECT id, name, short, emoji, color1, color2, logo_v, balance FROM teams WHERE status = 'aprovado' ORDER BY balance DESC").all(),
     settingsObj(),
@@ -413,8 +419,10 @@ app.get('/api/overview', wrap(async (req) => {
     teamMap(),
   ]);
   const decorate = (m) => matchOut(m, req.user, teams);
+  const cur = await currentRound(season);
   return {
     settings,
+    round: cur && { ...cur, matches: cur.matches.map(decorate) },
     standings: table,
     recent: recent.map(decorate),
     upcoming: upcoming.map(decorate),
@@ -451,7 +459,7 @@ app.get('/api/teams/:id', wrap(async (req) => {
   const [owner, players, matches, seasons, transfers, ledgerRows] = await Promise.all([
     t.owner_id ? db.prepare('SELECT id, display_name, username FROM users WHERE id = ?').get(t.owner_id) : null,
     db.prepare('SELECT * FROM players WHERE team_id = ? ORDER BY overall DESC, name').all(t.id),
-    db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND (home_id = ? OR away_id = ?) ORDER BY round, id`).all(season, t.id, t.id)
+    db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND stage <> 'amistoso' AND (home_id = ? OR away_id = ?) ORDER BY round, id`).all(season, t.id, t.id)
       .then((rows) => matchesOut(rows, req.user)),
     db.prepare('SELECT * FROM seasons ORDER BY ord').all(),
     db.prepare(`SELECT * FROM transfers WHERE status = 'concluida' AND (buyer_team_id = ? OR seller_team_id = ?)
@@ -489,7 +497,8 @@ app.get('/api/players', wrap((req) => {
 app.get('/api/matches', wrap(async (req) => {
   const season = str(req.query.season, 10) || await getSetting('season');
   await flushLiveNews();
-  const rows = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? ORDER BY stage = 'liga' DESC, round, id`).all(season);
+  if (season === await getSetting('season')) await ensureLeagueSchedule();
+  const rows = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND stage <> 'amistoso' ORDER BY stage = 'liga' DESC, round, id`).all(season);
   return matchesOut(rows, req.user);
 }));
 
@@ -937,9 +946,18 @@ app.delete('/api/admin/players/:id', wrap(async (req) => {
 }));
 
 app.get('/api/admin/settings', wrap((req) => { needAdmin(req); return settingsObj(); }));
+app.get('/api/admin/schedule', wrap(async (req) => {
+  needAdmin(req);
+  await ensureLeagueSchedule();
+  const season = await getSetting('season');
+  const teams = await db.prepare(`SELECT t.id, t.name, t.short, t.emoji, t.color1, t.color2, t.logo_v,
+      (SELECT COUNT(*) FROM players p WHERE p.team_id = t.id) n FROM teams t WHERE t.status = 'aprovado' ORDER BY t.name`).all();
+  const started = !!(await db.prepare("SELECT 1 FROM matches WHERE season = ? AND stage = 'liga' AND played = 1").get(season));
+  return { auto: (await getSetting('auto_schedule')) !== '0', started, min: MIN_SQUAD, teams };
+}));
 app.post('/api/admin/settings', wrap(async (req) => {
   needAdmin(req);
-  const allowed = ['season', 'market_open', 'market_deadline', 'transfer_needs_admin', 'season_start', 'initial_balance', 'home_advantage', 'neutral_final'];
+  const allowed = ['season', 'market_open', 'market_deadline', 'transfer_needs_admin', 'season_start', 'initial_balance', 'home_advantage', 'neutral_final', 'auto_schedule'];
   for (const k of allowed) if (req.body[k] !== undefined) await setSetting(k, str(req.body[k], 40));
   const s = str(req.body.season, 10);
   if (s) await ensureSeason(s);
@@ -1009,7 +1027,7 @@ app.post('/api/admin/results/parse', wrap(async (req) => {
     return !(nx && it.home && it.away && nx.home && nx.away
       && [it.home.id, it.away.id].sort().join() === [nx.home.id, nx.away.id].sort().join());
   });
-  const fixtures = await db.prepare('SELECT * FROM matches WHERE season = ? ORDER BY played, round, id').all(season);
+  const fixtures = await db.prepare("SELECT * FROM matches WHERE season = ? AND stage <> 'amistoso' ORDER BY played, round, id").all(season);
   const findFixture = (a, b) => fixtures.filter((m) => (m.home_id === a && m.away_id === b) || (m.home_id === b && m.away_id === a));
   const used = new Set();
   return items.map((it) => {
@@ -1061,7 +1079,7 @@ app.post('/api/admin/results/import', wrap(async (req) => {
 app.get('/api/stats', wrap(async (req) => {
   const season = str(req.query.season, 10) || await getSetting('season');
   const [ms, players, teams] = await Promise.all([
-    db.prepare('SELECT home_id, away_id, events FROM matches WHERE season = ? AND played = 1 AND events IS NOT NULL AND (live_end IS NULL OR live_end <= ?)').all(season, Date.now()),
+    db.prepare("SELECT home_id, away_id, events FROM matches WHERE season = ? AND stage <> 'amistoso' AND played = 1 AND events IS NOT NULL AND (live_end IS NULL OR live_end <= ?)").all(season, Date.now()),
     db.prepare('SELECT p.name, p.team_id FROM players p').all(),
     teamMap(),
   ]);
@@ -1163,8 +1181,23 @@ app.post('/api/admin/matches/generate', wrap(async (req) => {
   if (await db.prepare("SELECT 1 FROM matches WHERE season = ? AND stage = 'liga'").get(season) && !req.body.force) {
     fail(400, `Já existem jogos da fase de liga na ${season}. Marque "substituir" para gerar de novo.`);
   }
-  const ids = (await db.prepare("SELECT id FROM teams WHERE status = 'aprovado'").all()).map((r) => r.id);
-  if (ids.length < 2) fail(400, 'Precisa de pelo menos 2 times.');
+  const ids = req.body.all ? (await db.prepare("SELECT id FROM teams WHERE status = 'aprovado'").all()).map((r) => r.id) : await leagueTeams();
+  if (ids.length < 2) fail(400, `Precisa de pelo menos 2 times com ${MIN_SQUAD}+ jogadores.`);
+  const n = await writeSchedule(season, ids, !!req.body.single);
+  // tabela feita na mão: o automático não pode sortear por cima dela
+  await setSetting('auto_schedule', '0');
+  return { ok: true, rounds: n };
+}));
+
+const MIN_SQUAD = 11; // time entra na tabela automática quando tem um XI completo
+async function leagueTeams() {
+  return (await db.prepare(`SELECT t.id FROM teams t WHERE t.status = 'aprovado'
+    AND (SELECT COUNT(*) FROM players p WHERE p.team_id = t.id) >= ? ORDER BY t.id`).all(MIN_SQUAD)).map((r) => r.id);
+}
+
+// Sorteia turno e returno (método do círculo) e grava, trocando os jogos da fase de liga.
+async function writeSchedule(season, teamIds, single) {
+  const ids = teamIds.slice();
   for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
   if (ids.length % 2) ids.push(null);
   const n = ids.length, rounds = [];
@@ -1178,7 +1211,7 @@ app.post('/api/admin/matches/generate', wrap(async (req) => {
     rounds.push(games);
     arr = [arr[0], arr[n - 1], ...arr.slice(1, n - 1)];
   }
-  const both = req.body.single ? rounds : [...rounds, ...rounds.map((g) => g.map(([a, b]) => [b, a]))];
+  const both = single ? rounds : [...rounds, ...rounds.map((g) => g.map(([a, b]) => [b, a]))];
   // um INSERT só com todos os jogos (bem mais rápido que um por jogo num banco remoto)
   const rows = [];
   both.forEach((games, i) => games.forEach(([h, a]) => rows.push([i + 1, h, a])));
@@ -1187,9 +1220,80 @@ app.post('/api/admin/matches/generate', wrap(async (req) => {
     await db.prepare(`INSERT INTO matches (season, stage, round, home_id, away_id)
                       SELECT ?, 'liga', r, h, a FROM unnest(?::int[], ?::int[], ?::int[]) AS x(r, h, a) RETURNING id`)
       .run(season, rows.map((x) => x[0]), rows.map((x) => x[1]), rows.map((x) => x[2]));
-    await addNews('info', `Tabela da ${season} divulgada: ${both.length} rodadas na fase de liga.`);
+    await addNews('info', `Tabela da ${season} sorteada: ${teamIds.length} times, ${both.length} rodadas na fase de liga.`);
   })();
-  return { ok: true, rounds: both.length };
+  return both.length;
+}
+
+// Tabela automática: enquanto nenhum jogo da liga foi disputado, a tabela acompanha
+// os times aptos (aprovados com XI completo) e é sorteada de novo quando eles mudam.
+// Depois do primeiro jogo ela congela.
+async function ensureLeagueSchedule() {
+  if ((await getSetting('auto_schedule')) === '0') return;
+  const season = await getSetting('season');
+  const want = await leagueTeams();
+  const cur = await db.prepare("SELECT home_id, away_id, played FROM matches WHERE season = ? AND stage = 'liga'").all(season);
+  if (cur.some((m) => m.played)) return;
+  const have = [...new Set(cur.flatMap((m) => [m.home_id, m.away_id]))].sort((a, b) => a - b);
+  if (want.length < 2 || have.join() === want.join()) return;
+  await db.transaction(async () => {
+    // só uma requisição sorteia; as outras seguem sem esperar (não seguram conexão do pool)
+    const got = await db.prepare('SELECT pg_try_advisory_xact_lock(724120) AS ok').get();
+    if (!got.ok) return;
+    const again = await db.prepare("SELECT home_id, away_id, played FROM matches WHERE season = ? AND stage = 'liga'").all(season);
+    if (again.some((m) => m.played)) return;
+    const now = [...new Set(again.flatMap((m) => [m.home_id, m.away_id]))].sort((a, b) => a - b);
+    if (now.join() === want.join()) return;
+    await writeSchedule(season, want, false);
+  })();
+}
+
+// Rodada atual: a primeira com jogo sem resultado (ou ao vivo); se acabou tudo, a última.
+async function currentRound(season) {
+  const ms = await db.prepare(`SELECT ${MATCH_COLS} FROM matches WHERE season = ? AND stage = 'liga' AND round IS NOT NULL ORDER BY round, id`).all(season);
+  if (!ms.length) return null;
+  const now = Date.now();
+  const pending = ms.find((m) => !m.played || (m.live_end && m.live_end > now));
+  const n = pending ? pending.round : ms[ms.length - 1].round;
+  return { n, total: Math.max(...ms.map((m) => m.round)), finished: !pending, matches: ms.filter((m) => m.round === n) };
+}
+
+// ----- Amistosos: qualquer dono testa o motor sem mexer na liga -----
+app.get('/api/friendlies', wrap(async (req) => {
+  const rows = await db.prepare(`SELECT ${MATCH_COLS}, created_by FROM matches WHERE stage = 'amistoso' ORDER BY id DESC LIMIT 40`).all();
+  const out = await matchesOut(rows, req.user);
+  return out.map((m, i) => ({ ...m, mine: !!req.user && (req.user.is_admin || rows[i].created_by === req.user.id) }));
+}));
+
+app.post('/api/friendlies', wrap(async (req) => {
+  if (!req.user) fail(401, 'Entre na sua conta.');
+  const home = int(req.body.home_id), away = int(req.body.away_id);
+  const h = await getTeam(home), a = await getTeam(away);
+  if (!h || !a || home === away || h.status !== 'aprovado' || a.status !== 'aprovado') fail(400, 'Escolha dois times diferentes.');
+  if (!req.user.is_admin) {
+    const recent = await db.prepare("SELECT COUNT(*) c FROM matches WHERE stage = 'amistoso' AND created_by = ? AND created_at > to_char(now() AT TIME ZONE 'UTC' - interval '1 hour', 'YYYY-MM-DD HH24:MI:SS')").get(req.user.id);
+    if (recent.c >= 20) fail(429, 'Calma! Máximo de 20 amistosos por hora.');
+  }
+  const r = await db.prepare("INSERT INTO matches (season, stage, round, home_id, away_id, created_by) VALUES (?, 'amistoso', NULL, ?, ?, ?)")
+    .run(await getSetting('season'), home, away, req.user.id);
+  const id = r.lastInsertRowid;
+  try {
+    const res = await simulateMatch(id, !!req.body.live);
+    // guarda só os 100 últimos amistosos
+    await db.prepare("DELETE FROM matches WHERE stage = 'amistoso' AND id NOT IN (SELECT id FROM matches WHERE stage = 'amistoso' ORDER BY id DESC LIMIT 100)").run();
+    return { id, ...res };
+  } catch (e) {
+    await db.prepare('DELETE FROM matches WHERE id = ?').run(id);
+    throw e;
+  }
+}));
+
+app.delete('/api/friendlies/:id', wrap(async (req) => {
+  if (!req.user) fail(401, 'Entre na sua conta.');
+  const m = await db.prepare("SELECT id, created_by FROM matches WHERE id = ? AND stage = 'amistoso'").get(int(req.params.id));
+  if (!m) fail(404, 'Amistoso não encontrado.');
+  if (!req.user.is_admin && m.created_by !== req.user.id) fail(403, 'Só quem marcou o amistoso pode apagar.');
+  await db.prepare('DELETE FROM matches WHERE id = ?').run(m.id);
 }));
 
 // Sorteio dos playoffs: 7º ao 10º se enfrentam em 2 confrontos.
