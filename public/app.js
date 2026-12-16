@@ -822,6 +822,9 @@ function makeLivePitch(el, m, sim) {
   const share = (side) => (side === 'home' ? homeShare : 1 - homeShare);
 
   let ball = { x: 50, y: 50 }, owner = null, poss = null;
+  // bola parada: posições travadas (pênalti, falta) e a cobrança armada
+  const fixed = new Map();
+  let pen = null; // { side, taker } enquanto o pênalti não foi batido
   let halted = true, playing = true, speed = 1, busyUntil = 0, timers = [];
   const now = () => Date.now();
   const later = (fn, ms) => timers.push(setTimeout(fn, ms / speed));
@@ -830,6 +833,7 @@ function makeLivePitch(el, m, sim) {
 
   // onde cada um deve estar: posição da formação + o bloco todo anda com a bola
   function spot(d) {
+    if (fixed.has(d)) return fixed.get(d);
     if (d === owner) return { left: ball.x, top: ball.y };
     const bd = depthOf(d.side, ball.x);
     const attacking = poss === d.side;
@@ -866,7 +870,11 @@ function makeLivePitch(el, m, sim) {
     d.el.classList.remove('act'); void d.el.offsetWidth; d.el.classList.add('act');
     clearTimeout(d.pulseT); d.pulseT = setTimeout(() => d.el.classList.remove('act'), 1600);
   };
-  const showFlash = (txt, ms = 1600) => { flash.textContent = txt; flash.classList.add('on'); later(() => flash.classList.remove('on'), ms); };
+  let flashT = null;
+  const showFlash = (txt, ms = 1600) => {
+    flash.textContent = txt; flash.classList.add('on');
+    clearTimeout(flashT); flashT = setTimeout(() => flash.classList.remove('on'), ms / speed);
+  };
   const kickoff = (side) => {
     poss = side; owner = null; ball = { x: 50, y: 50 };
     const c = outfield(side).sort((a, b) => b.base - a.base)[0];
@@ -936,10 +944,87 @@ function makeLivePitch(el, m, sim) {
   }
   const atGk = (side) => { const g = gkOf(side); const p = g ? spot(g) : { left: X(side, 4), top: 50 }; return [p.left, p.top]; };
 
+  // Pênalti: bola na marca, goleiro na linha, cobrador atrás da bola, o resto fora da área.
+  // dir = time que ataca aquele gol (na disputa de pênaltis é sempre o mesmo gol).
+  function stagePenalty(dir, kickSide, taker) {
+    clearLater(); fixed.clear();
+    const keeperSide = other(kickSide);
+    owner = null; poss = kickSide;
+    ball = { x: X(dir, 89.5), y: 50 };
+    const g = gkOf(keeperSide);
+    if (g) fixed.set(g, { left: X(dir, 98.6), top: 50 });
+    if (taker) fixed.set(taker, { left: X(dir, 85.5), top: 51.5 });
+    // demais jogadores espalhados fora da área: nas laterais dela e em volta da meia-lua,
+    // sem ninguém em cima do outro
+    const myGk = gkOf(kickSide);
+    if (myGk) fixed.set(myGk, { left: X(dir, dir === kickSide ? 22 : 50), top: 50 }); // o do time que bate fica lá atrás
+    const rest = onField('home').concat(onField('away')).filter((d) => d !== g && d !== taker && d !== myGk)
+      .sort((a, b) => spot(a).top - spot(b).top);
+    const taken = [];
+    const free = (x, y) => taken.every(([a, b]) => Math.hypot((a - x) * 1.6, b - y) > 7);
+    rest.forEach((d) => {
+      let x = 0, y = 0;
+      for (let k = 0; k < 40; k++) {
+        y = rnd(12, 88);
+        // dentro da faixa da área (22–78) fica antes da linha (≤ 83); fora dela pode avançar até o fundo
+        x = y > 24 && y < 76 ? rnd(68, 82.5) : rnd(72, 92);
+        if (Math.hypot((x - 79) * 1.6, y - 50) < 9) continue; // meia-lua livre
+        if (free(x, y)) break;
+      }
+      taken.push([x, y]);
+      fixed.set(d, { left: X(dir, x), top: y });
+    });
+    pen = { dir, kickSide, taker };
+    draw();
+  }
+  // a cobrança: corrida, chute e o resultado ('goal' | 'save' | 'miss')
+  function takePenalty(result, after) {
+    const { dir, kickSide } = pen;
+    const g = gkOf(other(kickSide));
+    const corner = Math.random() < 0.5 ? -1 : 1;
+    let taker = pen.taker;
+    if (!taker) taker = outfield(kickSide)[0];
+    fixed.set(taker, { left: X(dir, 85.5), top: 51.5 }); draw();
+    busy(4200);
+    later(() => { fixed.set(taker, { left: X(dir, 88.6), top: 50.6 }); pulse(taker); draw(); }, 650);
+    later(() => {
+      ballEl.classList.add('fast');
+      // goleiro pula: pro lado certo na defesa, pro errado no gol
+      const dive = result === 'save' ? corner : -corner;
+      if (g) { fixed.set(g, { left: X(dir, 98.2), top: 50 + dive * 7 }); }
+      if (result === 'goal') setBall(X(dir, 99.4), 50 + corner * rnd(4, 6.5));
+      else if (result === 'save') setBall(X(dir, 97.6), 50 + corner * 6.5);
+      else setBall(X(dir, 100), 50 + corner * rnd(11, 18));
+    }, 1150);
+    later(() => { ballEl.classList.remove('fast'); if (result === 'save') pulse(g); }, 1750);
+    later(() => { fixed.clear(); pen = null; if (after) after(); }, 2600);
+  }
+  // Falta (cartão): a bola para onde estava, quem sofreu cobra dali.
+  function stageFoul(foulSide, fouler) {
+    clearLater(); busy(2600);
+    const kick = other(foulSide);
+    owner = null; poss = kick;
+    pulse(fouler);
+    const taker = nearest(outfield(kick), ball.x, ball.y);
+    if (taker) fixed.set(taker, { left: X(kick, depthOf(kick, ball.x) - 2.2), top: ball.y + 1 });
+    // barreira: até 3 do time que cometeu, entre a bola e o gol, quando é perto da área
+    if (depthOf(kick, ball.x) > 62) {
+      const goalX = X(kick, 100);
+      const wall = outfield(foulSide).filter((d) => d !== fouler).sort((a, b) => {
+        const pa = spot(a), pb = spot(b); return Math.hypot(pa.left - ball.x, pa.top - ball.y) - Math.hypot(pb.left - ball.x, pb.top - ball.y);
+      }).slice(0, 3);
+      const wx = ball.x + (goalX - ball.x) * 0.28, wy = ball.y + (50 - ball.y) * 0.28;
+      wall.forEach((d, i) => fixed.set(d, { left: wx, top: wy + (i - 1) * 3.2 }));
+    }
+    draw();
+    later(() => { fixed.clear(); if (taker) give(taker); }, 2300);
+  }
+
   function event(e, animate) {
     // o que muda o estado acontece sempre; a animação só no lance mais recente
     if (e.type === 'sub') { const d = byName(e.side, e.out); if (d) { d.name = e.in; d.el.querySelector('span').textContent = e.in; if (animate) pulse(d); } }
     if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { if (owner === d) owner = null; d.out = true; } }
+    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd' || e.type === 'kickoff' || e.type === 'second') { fixed.clear(); pen = null; }
     if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd') { clearLater(); halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); }
     if (e.type === 'kickoff' || e.type === 'second') { halted = false; kickoff(e.type === 'kickoff' ? 'home' : 'away'); }
     if (!animate) { draw(); return; }
@@ -947,7 +1032,12 @@ function makeLivePitch(el, m, sim) {
     const side = e.side, opp = side ? other(side) : null;
     switch (e.type) {
       case 'goal':
-        if (e.own) { clearLater(); busy(3400); later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 900); later(() => kickoff(opp), 3000); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; ball = { x: X(side, 90), y: 50 }; draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
+        if (e.pen && pen) {
+          const t = byName(side, e.player); if (t && t !== pen.taker) { fixed.delete(pen.taker); pen.taker = t; }
+          takePenalty('goal', () => kickoff(opp));
+          later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 1700);
+          busy(5200);
+        } else if (e.own) { clearLater(); busy(3400); later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 900); later(() => kickoff(opp), 3000); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; ball = { x: X(side, 90), y: 50 }; draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
         else {
           const t = shot(side, e, () => [X(side, 99.3), rnd(45, 55)]);
           busy(t + 3000);
@@ -961,13 +1051,36 @@ function makeLivePitch(el, m, sim) {
         else shot(side, e, () => [X(side, rnd(99, 100)), Math.random() < 0.5 ? rnd(22, 38) : rnd(62, 78)], () => restartFrom(opp));
         break;
       case 'woodwork': shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => give(nearest(outfield(opp), X(side, 88), 50))); break;
-      case 'penalty': clearLater(); busy(9000); poss = side; owner = null; setBall(X(side, 88), 50); pulse(byName(opp, e.text)); break;
-      case 'penMiss': shot(side, e, () => [X(side, 100), rnd(18, 30)], () => restartFrom(opp)); break;
-      case 'penSave': shot(opp, e, () => atGk(side), () => { pulse(gkOf(side)); restartFrom(side); }); break;
-      case 'shootGoal': case 'shootMiss':
-        clearLater(); busy(1500); owner = null; setBall(X(side, 88), 50);
-        later(() => setBall(X(side, 99.3), e.type === 'shootGoal' ? rnd(40, 60) : rnd(15, 28)), 450); break;
-      case 'yellow': case 'red': case 'injury': { clearLater(); busy(2200); const d = byName(side, e.player || e.text); pulse(d); owner = null; draw(); break; }
+      case 'penalty': {
+        busy(60000); // fica armado até a cobrança
+        // o cobrador provável: o atacante mais avançado; a cobrança corrige se for outro
+        const taker = outfield(side).sort((a, b) => b.base - a.base)[0];
+        stagePenalty(side, side, taker);
+        pulse(byName(opp, e.text)); pulse(byName(side, e.text));
+        break;
+      }
+      case 'penMiss': case 'penSave': {
+        const kick = e.type === 'penSave' ? opp : side;
+        const t = byName(kick, e.text);
+        if (!pen) stagePenalty(kick, kick, t);
+        else if (t && t !== pen.taker) { fixed.delete(pen.taker); pen.taker = t; }
+        takePenalty(e.type === 'penSave' ? 'save' : 'miss', () => restartFrom(other(kick)));
+        break;
+      }
+      case 'shootGoal': case 'shootMiss': {
+        // disputa de pênaltis: sempre no mesmo gol (o da direita)
+        const t = byName(side, e.text);
+        stagePenalty('home', side, t);
+        later(() => takePenalty(e.type === 'shootGoal' ? 'goal' : (Math.random() < 0.6 ? 'save' : 'miss')), 500);
+        break;
+      }
+      case 'yellow': case 'red': {
+        const d = byName(side, e.player || e.text);
+        if (pen) { pulse(d); break; } // cartão no lance do pênalti: segue armado
+        stageFoul(side, d);
+        break;
+      }
+      case 'injury': { clearLater(); busy(2200); const d = byName(side, e.player || e.text); pulse(d); owner = null; draw(); break; }
       case 'info': if (side && !halted) { const d = byName(side, e.text); if (d) { pulse(d); give(d); } else poss = side; } break;
       default: break;
     }
@@ -977,7 +1090,7 @@ function makeLivePitch(el, m, sim) {
     event,
     setPlaying(v) { playing = v; },
     setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; root.style.setProperty('--lp-t', `${0.9 / speed}s`); },
-    stop() { clearLater(); halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); },
+    stop() { clearLater(); fixed.clear(); pen = null; halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); },
   };
 }
 
