@@ -909,15 +909,30 @@ function makeLivePitch(el, m, sim) {
   }, 100);
   let nextStep = 0;
 
-  // chute: o finalizador recebe na entrada da área e a bola vai pro destino
+  // chute: a jogada é construída com passes até a área, o finalizador recebe e chuta
   function shot(side, e, target, after) {
-    clearLater(); busy(2600);
-    poss = side;
+    clearLater();
     const shooter = byName(side, e.player || e.text) || outfield(side).sort((a, b) => b.base - a.base)[0];
-    pulse(shooter);
-    owner = shooter; ball = { x: X(side, rnd(76, 84)), y: rnd(34, 66) }; draw();
-    later(() => { const [tx, ty] = target(); owner = null; ballEl.classList.add('fast'); setBall(tx, ty); }, 700);
-    later(() => { ballEl.classList.remove('fast'); if (after) after(); }, 1300);
+    const steps = [];
+    // recupera a bola se estava com o outro time
+    if (poss !== side || !owner || owner.side !== side) steps.push(() => give(nearest(outfield(side), ball.x, ball.y)));
+    // um ou dois passes pra frente, até a intermediária
+    const relay = (depth) => () => {
+      if (depthOf(side, ball.x) >= depth - 4) return;
+      const cands = outfield(side).filter((d) => d !== shooter && d !== owner);
+      const best = cands.sort((a, b) => Math.abs(depthOf(side, spot(a).left) - depth) - Math.abs(depthOf(side, spot(b).left) - depth))[0];
+      if (best) give(best);
+    };
+    steps.push(relay(48), relay(62));
+    // passe pro espaço: o finalizador chega na bola dentro/na entrada da área
+    steps.push(() => { owner = null; poss = side; ball = { x: X(side, rnd(76, 86)), y: rnd(30, 70) }; owner = shooter; pulse(shooter); draw(); });
+    const gap = 520;
+    steps.forEach((f, i) => later(f, i * gap));
+    const tShot = steps.length * gap + 650;
+    busy(tShot + 1500);
+    later(() => { const [tx, ty] = target(); owner = null; ballEl.classList.add('fast'); setBall(tx, ty); }, tShot);
+    later(() => { ballEl.classList.remove('fast'); if (after) after(); }, tShot + 650);
+    return tShot;
   }
   const atGk = (side) => { const g = gkOf(side); const p = g ? spot(g) : { left: X(side, 4), top: 50 }; return [p.left, p.top]; };
 
@@ -932,11 +947,13 @@ function makeLivePitch(el, m, sim) {
     const side = e.side, opp = side ? other(side) : null;
     switch (e.type) {
       case 'goal':
-        if (e.own) { clearLater(); busy(3400); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; ball = { x: X(side, 90), y: 50 }; draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
-        else shot(side, e, () => [X(side, 99.3), rnd(45, 55)]);
-        busy(3600);
-        later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 1300);
-        later(() => kickoff(opp), 3200);
+        if (e.own) { clearLater(); busy(3400); later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 900); later(() => kickoff(opp), 3000); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; ball = { x: X(side, 90), y: 50 }; draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
+        else {
+          const t = shot(side, e, () => [X(side, 99.3), rnd(45, 55)]);
+          busy(t + 3000);
+          later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), t + 500);
+          later(() => kickoff(opp), t + 2600);
+        }
         break;
       case 'save': shot(side, e, () => atGk(opp), () => { pulse(gkOf(opp)); restartFrom(opp); }); break;
       case 'miss': case 'shot':
@@ -950,7 +967,7 @@ function makeLivePitch(el, m, sim) {
       case 'shootGoal': case 'shootMiss':
         clearLater(); busy(1500); owner = null; setBall(X(side, 88), 50);
         later(() => setBall(X(side, 99.3), e.type === 'shootGoal' ? rnd(40, 60) : rnd(15, 28)), 450); break;
-      case 'yellow': case 'red': case 'injury': busy(1500); pulse(byName(side, e.player || e.text)); break;
+      case 'yellow': case 'red': case 'injury': { clearLater(); busy(2200); const d = byName(side, e.player || e.text); pulse(d); owner = null; draw(); break; }
       case 'info': if (side && !halted) { const d = byName(side, e.text); if (d) { pulse(d); give(d); } else poss = side; } break;
       default: break;
     }
@@ -1057,7 +1074,7 @@ routes.jogo = async (id) => {
       const lastI = st.idx - 1; const lastE = st.events[lastI];
       if (elapsed < 0) setClock(`Começa em ${Math.ceil(-elapsed / 1000)}s`);
       else if (lastE) {
-        const extra = Math.floor(Math.max(0, elapsed - (base.offsets[lastI] || 0)) / perMin);
+        const extra = Math.floor(Math.max(0, elapsed - (base.offsets[lastI] || 0) - LREngine.holdAfter(lastE, 'normal')) / perMin);
         const halfCap = lastE.min < 45 ? 45 : 90;
         const mm = lastE.type === 'half' ? 'Intervalo' : lastE.type === 'end' ? 'Fim de jogo' : lastE.min >= 120 ? 'Pênaltis'
           : lastE.add ? `${lastE.min}+${Math.min(lastE.add + extra, 9)}'` : `${Math.min(lastE.min + extra, halfCap)}'`;
@@ -1097,7 +1114,7 @@ routes.jogo = async (id) => {
       const lastE = st.events[st.idx - 1];
       if (lastE) {
         const perMin = LREngine.SPEEDS[st.speed].perMin;
-        const extra = Math.floor(Math.max(0, st.t - offsets[st.idx - 1]) / perMin);
+        const extra = Math.floor(Math.max(0, st.t - offsets[st.idx - 1] - LREngine.holdAfter(lastE, st.speed)) / perMin);
         const next = st.events[st.idx];
         const cap = next ? (next.add ? next.min : next.min) : lastE.min;
         setClock(lastE.type === 'half' ? 'Intervalo' : lastE.min >= 120 ? 'Pênaltis' : lastE.add ? `${lastE.min}+${lastE.add}'` : `${Math.min(lastE.min + extra, Math.max(cap, lastE.min))}'`);

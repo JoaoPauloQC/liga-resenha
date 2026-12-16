@@ -355,7 +355,13 @@
   }
 
   // Linha do tempo de exibição (ms) para cada velocidade. Pausa nos lances importantes.
-  const SPEEDS = { normal: { perMin: 1000, pause: 3000, step: 700 }, rapido: { perMin: 333, pause: 1600, step: 300 } };
+  const SPEEDS = { normal: { perMin: 1000, pause: 3000, hold: 2000, step: 700 }, rapido: { perMin: 333, pause: 1600, hold: 1000, step: 300 } };
+  // lances que seguram o relógio um pouco (dá tempo de ver a jogada no campo)
+  const HOLD = new Set(['yellow', 'red', 'injury', 'save', 'miss', 'shot', 'woodwork', 'penalty', 'penSave', 'penMiss', 'goal', 'shootGoal', 'shootMiss']);
+  function holdAfter(e, speed = 'normal') {
+    const s = SPEEDS[speed] || SPEEDS.normal;
+    return e.important ? s.pause : HOLD.has(e.type) ? s.hold : 0;
+  }
   function schedule(events, speed = 'normal') {
     const s = SPEEDS[speed] || SPEEDS.normal;
     const out = [];
@@ -366,7 +372,7 @@
       if (e.type === 'second') t += s.pause;
       if (gm > lm) t += (gm - lm) * s.perMin; else t += s.step;
       out.push(t);
-      if (e.important) t += s.pause;
+      t += holdAfter(e, speed);
       lastMin = e.min; lastAdd = e.add || 0;
     }
     return out;
@@ -384,7 +390,7 @@
     return lines.join('\n');
   }
 
-  const api = { simulate, schedule, eventsText, effective, SPEEDS };
+  const api = { simulate, schedule, holdAfter, eventsText, effective, SPEEDS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LREngine = api;
 })(this);
