@@ -493,11 +493,11 @@ function renderSquad(body, d) {
   const canBuy = state.myTeam && state.myTeam.id !== d.team.id;
   const xi = new Set(d.team.lineup.filter(Boolean));
   body.innerHTML = `
-    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga) ou subir overall, use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Posição, venda e "não relacionado" você muda aqui mesmo.</div>` : ''}
+    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga) ou subir overall, use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Venda, multa e "não relacionado" você muda aqui mesmo. A posição só o admin muda; na escalação você pode improvisar qualquer um, mas fora da posição ele rende menos.</div>` : ''}
     ${d.players.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Destaques</th><th>Situação</th><th>Mercado</th><th></th></tr></thead>
       <tbody>${d.players.map((p) => `<tr>
-        <td>${mine ? `<select data-pos="${p.id}" style="width:auto;padding:4px 6px">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : pos(p.position)}</td>
+        <td>${isAdmin ? `<select data-pos="${p.id}" style="width:auto;padding:4px 6px">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : pos(p.position)}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}<div><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</div></div></td>
         <td class="num">${ov(p.overall)}</td>
         <td>${topAttrs(p)}</td>
@@ -528,7 +528,7 @@ async function editPlayerModal(p) {
       ${isAdmin ? `<div class="fields"><div><label>Nome</label><input name="name" value="${esc(p.name)}"></div><div><label>Obra / origem</label><input name="origin" value="${esc(p.origin || '')}"></div></div>
       <div class="fields" style="margin-top:12px">
       <div><label>Time</label><select name="team_id"><option value="">— Sem clube —</option>${teams.map((t) => `<option value="${t.id}" ${t.id === p.team_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div></div>` : ''}
-      <div class="fields" style="margin-top:12px"><div><label>Posição</label><select name="position" id="pfpos">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+      <div class="fields" style="margin-top:12px"><div><label>Posição</label>${isAdmin ? `<select name="position" id="pfpos">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : `<div style="padding:8px 0">${pos(p.position)} <span class="small muted">só o admin muda</span></div>`}</div>
       <div><label>Foto (URL, opcional)</label><input name="image_url" value="${esc(p.image_url || '')}" placeholder="https://..."></div></div>
       <div style="margin-top:14px"><label>Atributos${isAdmin ? ' (o overall é calculado por eles; digite um overall para ajustar todos de uma vez)' : ''}</label>
         <div id="pfattrs"></div><div id="pfnote" class="small muted" style="margin-top:6px"></div></div>
@@ -548,13 +548,9 @@ async function editPlayerModal(p) {
     editor = mountAttrEditor(document.getElementById('pfattrs'), { position: p.position, attrs: p.attrs || suggestAttrs(p.position, p.overall), fitInput: true });
     posSel.onchange = () => editor.setPosition(posSel.value);
   } else {
-    // dono: só vê os atributos; trocar a posição mostra como fica o overall
-    const show = () => {
-      document.getElementById('pfattrs').innerHTML = attrBars(p.attrs, posSel.value);
-      const novo = p.attrs ? overallFrom(p.attrs, posSel.value) : p.overall;
-      note.innerHTML = novo !== p.overall ? `Como ${esc(posSel.value)} o overall fica <b>${novo}</b> (hoje ${p.overall}).` : 'Só o admin altera atributos. Para subir o overall, peça uma renovação.';
-    };
-    posSel.onchange = show; show();
+    // dono: só vê os atributos (posição e atributos são do admin)
+    document.getElementById('pfattrs').innerHTML = attrBars(p.attrs, p.position);
+    note.innerHTML = 'Só o admin altera posição e atributos. Para subir o overall, peça uma renovação. Na escalação dá para improvisar o jogador em outra posição, mas lá ele rende menos.';
   }
   onSubmit(document.getElementById('pf'), async (d) => {
     if (editor) d.attrs = editor.get();

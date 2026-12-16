@@ -632,8 +632,10 @@ app.put('/api/players/:id', wrap(async (req) => {
   const u = needUser(req);
   if (!u.is_admin && !canManageTeam(u, t)) fail(403, 'Esse jogador não é do seu time.');
   const b = req.body;
+  // posição é do admin: o dono escala improvisado (e o jogador perde overall), mas não muda a posição
+  if (!u.is_admin && b.position && normPos(b.position) !== p.position) fail(403, 'Só o admin muda a posição de um jogador.');
   const upd = {
-    position: b.position ? normPos(b.position) : p.position,
+    position: u.is_admin && b.position ? normPos(b.position) : p.position,
     unlisted: b.unlisted != null ? (b.unlisted ? 1 : 0) : p.unlisted,
     for_sale: b.for_sale != null ? (b.for_sale ? 1 : 0) : p.for_sale,
     asking_price: b.asking_price !== undefined ? (b.asking_price === '' || b.asking_price == null ? null : Math.max(0, int(b.asking_price, 0))) : p.asking_price,
