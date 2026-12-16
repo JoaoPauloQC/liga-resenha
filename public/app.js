@@ -100,7 +100,7 @@ const STATUS = {
   pendente: ['Pendente', 'warn'], aprovada: ['Aprovada', 'ok'],
 };
 const statusTag = (s) => { const [l, c] = STATUS[s] || [s, '']; return `<span class="tag ${c}">${esc(l)}</span>`; };
-const REQ_LABEL = { criar_time: 'Criar time', assumir_time: 'Assumir time', novo_jogador: 'Novo(s) personagem(ns)', renovacao: 'Renovação (subir overall)', outro: 'Outro pedido' };
+const REQ_LABEL = { criar_time: 'Criar time', assumir_time: 'Assumir time', novo_jogador: 'Novo(s) personagem(ns)', renovacao: 'Aumento de overall', outro: 'Outro pedido' };
 
 function openModal(html) {
   document.getElementById('modalBox').innerHTML = html;
@@ -491,9 +491,10 @@ function renderSquad(body, d) {
   const mine = d.canManage;
   const isAdmin = state.me?.is_admin;
   const canBuy = state.myTeam && state.myTeam.id !== d.team.id;
+  const owner = state.myTeam && state.myTeam.id === d.team.id; // dono pede aumento; o admin aprova
   const xi = new Set(d.team.lineup.filter(Boolean));
   body.innerHTML = `
-    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga) ou subir overall, use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Venda, multa e "não relacionado" você muda aqui mesmo. A posição só o admin muda; na escalação você pode improvisar qualquer um, mas fora da posição ele rende menos.</div>` : ''}
+    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga), use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Para subir o overall de alguém, clique em <b>⬆️ Pedir aumento</b> no jogador. Venda, multa e "não relacionado" você muda aqui mesmo. A posição só o admin muda; na escalação você pode improvisar qualquer um, mas fora da posição ele rende menos.</div>` : ''}
     ${d.players.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Destaques</th><th>Situação</th><th>Mercado</th><th></th></tr></thead>
       <tbody>${d.players.map((p) => `<tr>
@@ -504,6 +505,7 @@ function renderSquad(body, d) {
         <td>${p.unlisted ? '<span class="tag">Não relacionado</span>' : xi.has(p.id) ? '<span class="tag ok">Titular</span>' : '<span class="tag info">Reserva</span>'}${p.unavailable ? ` <span class="tag bad">${p.unavailable_reason && p.unavailable_reason.startsWith('Suspenso') ? '🟥' : '🤕'} ${esc(p.unavailable_reason || 'Fora')}</span>` : ''}</td>
         <td>${saleTags(p)}</td>
         <td style="text-align:right;white-space:nowrap">
+          ${owner ? `<button class="btn sm" data-raise="${p.id}" title="Pedir ao admin para subir o overall">⬆️ Pedir aumento</button>` : ''}
           ${mine ? `<button class="btn sm" data-edit="${p.id}">Gerenciar</button>` : ''}
           ${canBuy ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : ''}
           ${isAdmin && !mine ? `<button class="btn sm" data-edit="${p.id}">Admin</button>` : ''}
@@ -518,6 +520,33 @@ function renderSquad(body, d) {
   body.querySelectorAll('[data-view]').forEach((b) => b.onclick = () => viewPlayerModal(d.players.find((p) => p.id === +b.dataset.view)));
   body.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editPlayerModal(d.players.find((p) => p.id === +b.dataset.edit)));
   body.querySelectorAll('[data-buy]').forEach((b) => b.onclick = () => offerModal(d.players.find((p) => p.id === +b.dataset.buy), d.team));
+  body.querySelectorAll('[data-raise]').forEach((b) => b.onclick = () => raiseModal(d.players.find((p) => p.id === +b.dataset.raise)));
+}
+
+// Pedido de aumento de overall: o dono escolhe o overall novo e vê como os atributos ficariam.
+// O admin aprova (pode ajustar o número) e os atributos da posição sobem até ele.
+function raiseModal(p) {
+  if (p.overall >= 99) { toast(`${p.name} já está no 99.`, true); return; }
+  const base = p.attrs || suggestAttrs(p.position, p.overall);
+  openModal(`<h2>⬆️ Aumento de overall</h2>
+    <div class="row" style="margin-bottom:12px">${pos(p.position)} <b>${esc(p.name)}</b> <span class="spacer"></span><span class="muted small">hoje</span> ${ov(p.overall)}</div>
+    <form id="raf">
+      <div class="fields"><div><label>Overall pedido</label><input name="new_overall" id="raTo" type="number" min="${p.overall + 1}" max="99" value="${Math.min(99, p.overall + 1)}" required></div>
+      <div><label>Motivo / observação</label><input name="note" maxlength="300" placeholder="Ex.: craque da rodada, evolução na obra"></div></div>
+      <div style="margin-top:14px"><label>Como os atributos ficariam</label><div id="raPrev"></div>
+        <div class="small muted" style="margin-top:6px">Prévia: o admin decide o overall final e pode ajustar os atributos antes de aprovar.</div></div>
+      <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Enviar pedido ao admin</button><button type="button" class="btn ghost" data-close>Cancelar</button></div>
+    </form>`);
+  const toEl = document.getElementById('raTo');
+  const prev = () => {
+    const to = Math.max(p.overall + 1, Math.min(99, +toEl.value || p.overall + 1));
+    document.getElementById('raPrev').innerHTML = attrBars(fitAttrs(base, p.position, to), p.position);
+  };
+  toEl.oninput = prev; prev();
+  onSubmit(document.getElementById('raf'), async (d) => {
+    await api('/api/requests', { body: { type: 'renovacao', player_id: p.id, new_overall: d.new_overall, note: d.note } });
+    closeModal(); toast('Pedido enviado ao admin!'); await refreshMe();
+  });
 }
 
 async function editPlayerModal(p) {
@@ -550,7 +579,7 @@ async function editPlayerModal(p) {
   } else {
     // dono: só vê os atributos (posição e atributos são do admin)
     document.getElementById('pfattrs').innerHTML = attrBars(p.attrs, p.position);
-    note.innerHTML = 'Só o admin altera posição e atributos. Para subir o overall, peça uma renovação. Na escalação dá para improvisar o jogador em outra posição, mas lá ele rende menos.';
+    note.innerHTML = 'Só o admin altera posição e atributos. Para subir o overall, use o botão ⬆️ Pedir aumento no elenco. Na escalação dá para improvisar o jogador em outra posição, mas lá ele rende menos.';
   }
   onSubmit(document.getElementById('pf'), async (d) => {
     if (editor) d.attrs = editor.get();
@@ -735,7 +764,7 @@ routes.negociacoes = async (sub) => {
       <form id="rf">
         <div class="field"><label>Tipo</label><select name="type" id="rtype">
           <option value="novo_jogador">Cadastrar personagem(ns) no meu time</option>
-          <option value="renovacao">Renovação — subir overall de um jogador</option>
+          <option value="renovacao">Aumento de overall de um jogador</option>
           <option value="outro">Outro pedido</option></select></div>
         <div id="rfields"></div>
         <button class="btn primary" type="submit">Enviar ao admin</button>
@@ -770,7 +799,7 @@ routes.negociacoes = async (sub) => {
         <p class="small muted">Posições: ${POSITIONS.join(', ')}. Cada personagem ganha atributos (chute, passe, marcação, catar…) sorteados para o overall pedido.</p>`
         : type === 'renovacao' ? `
         <div class="fields"><div><label>Jogador</label><select name="player_id">${team.players.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.overall})</option>`).join('')}</select></div>
-        <div><label>Novo overall</label><input name="new_overall" type="number" min="1" max="99" value="96"></div></div>
+        <div><label>Overall pedido</label><input name="new_overall" type="number" min="1" max="99" value="96"></div></div>
         <p class="small muted">Se aprovado, os atributos principais da posição sobem junto até chegar no overall novo.</p>
         <div class="field" style="margin-top:12px"><label>Observação</label><input name="note" maxlength="300"></div>`
         : `<div class="field"><label>Descreva o pedido</label><textarea name="note" style="font-family:inherit"></textarea></div>`;

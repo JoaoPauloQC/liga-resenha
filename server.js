@@ -682,7 +682,11 @@ app.post('/api/requests', wrap(async (req) => {
   } else if (type === 'renovacao') {
     const p = await getPlayer(int(req.body.player_id));
     if (!p || p.team_id !== t.id) fail(400, 'Escolha um jogador do seu time.');
-    payload = { player_id: p.id, player_name: p.name, from: p.overall, to: normOverall(req.body.new_overall), note: str(req.body.note, 300) };
+    const to = normOverall(req.body.new_overall);
+    if (!(to > p.overall)) fail(400, `O overall novo precisa ser maior que o atual (${p.overall}).`);
+    const dup = await db.prepare("SELECT 1 FROM admin_requests WHERE type = 'renovacao' AND status = 'pendente' AND team_id = ? AND (payload::jsonb->>'player_id')::int = ?").get(t.id, p.id);
+    if (dup) fail(400, `Já existe um pedido de aumento pendente para ${p.name}.`);
+    payload = { player_id: p.id, player_name: p.name, position: p.position, from: p.overall, to, note: str(req.body.note, 300) };
   } else {
     const text = str(req.body.note, 600);
     if (!text) fail(400, 'Escreva sua solicitação.');
@@ -880,8 +884,9 @@ app.post('/api/admin/requests/:id/:action', wrap(async (req) => {
       const to = req.body.overall != null ? normOverall(req.body.overall) : payload.to;
       // sobe (ou desce) os atributos que pesam na posição até chegar no overall novo
       const attrs = fitAttrs(p.attrs || suggestAttrs(p.position, p.overall), p.position, to);
-      await db.prepare('UPDATE players SET overall = ?, attrs = ?::jsonb WHERE id = ?').run(overallFrom(attrs, p.position), JSON.stringify(attrs), p.id);
-      await addNews('contratacao', `${t.emoji} ${t.name} renovou com ${p.name}: overall ${p.overall} → ${to}.`);
+      const final = overallFrom(attrs, p.position);
+      await db.prepare('UPDATE players SET overall = ?, attrs = ?::jsonb WHERE id = ?').run(final, JSON.stringify(attrs), p.id);
+      await addNews('contratacao', `${t.emoji} ${p.name} (${t.name}) sobe de overall: ${p.overall} → ${final}.`);
     }
     await done('aprovada');
   })();
