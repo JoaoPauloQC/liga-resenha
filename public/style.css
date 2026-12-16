@@ -338,15 +338,17 @@ code { background: var(--bg2); padding: 1px 6px; border-radius: 5px; font-size: 
 .lp-goal.l { left: -2px; border-left: 0 !important; }
 .lp-goal.r { right: -2px; border-right: 0 !important; }
 .lp-dot { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; z-index: 2; will-change: transform;
-  transition: transform var(--lp-t, .9s) ease-in-out, opacity .4s; pointer-events: none; }
+  transition: transform var(--lp-t, .75s) ease-in-out, opacity .4s; pointer-events: none; }
 .lp-dot b { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 800;
   background: var(--c1); color: var(--c2); border: 2px solid var(--c2); box-shadow: 0 2px 6px rgba(0,0,0,.45); }
 .lp-dot span { margin-top: 2px; font-size: 9px; font-weight: 700; line-height: 1.1; padding: 1px 4px; border-radius: 4px; background: rgba(0,0,0,.55); white-space: nowrap; max-width: 80px; overflow: hidden; text-overflow: ellipsis; }
 .lp-dot.act b { animation: lpPulse .5s ease-in-out 3; }
 .lp-dot.out { opacity: 0; }
 .lp-ball { position: absolute; left: 0; top: 0; width: 11px; height: 11px; border-radius: 50%; background: #fff; z-index: 3; will-change: transform;
-  box-shadow: 0 0 0 2px rgba(0,0,0,.35), 0 3px 6px rgba(0,0,0,.4); transition: transform calc(var(--lp-t, .9s) * .7) ease-out; }
+  box-shadow: 0 0 0 2px rgba(0,0,0,.35), 0 3px 6px rgba(0,0,0,.4); transition: transform calc(var(--lp-t, .75s) * .7) ease-out; }
 .lp-ball.fast { transition-duration: .3s; }
+.lp-ball.long { transition-duration: calc(var(--lp-t, .75s) * 1.05); transition-timing-function: ease-in-out; }
+.bc-ev.ev-restart { opacity: .7; font-size: 13px; }
 .lp-flash { position: absolute; inset: 0; display: grid; place-items: center; z-index: 4; pointer-events: none; opacity: 0; transition: opacity .3s;
   font: 800 clamp(28px, 7vw, 64px)/1 var(--display); letter-spacing: .04em; color: #fff; text-shadow: 0 4px 18px rgba(0,0,0,.6); background: rgba(0,0,0,.25); }
 .lp-flash.on { opacity: 1; }

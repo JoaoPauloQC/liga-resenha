@@ -95,6 +95,33 @@
     end: ['FIM DE JOGO! {home} {h} x {a} {away}.'],
     shootout: ['Empate no agregado! A decisão vai para os pênaltis!'],
   };
+  // Como a chance foi construída (estilo Haxball: cada gol nasce de um jeito).
+  // Frase de construção + desfecho; {c} = quem criou (assistência, cruzamento, cobrança).
+  const PLAY = {
+    troca: { w: 1.0, lead: ['{team} troca passes até a entrada da área, {p} recebe e bate', 'Tabela rápida do {team}: {c} devolve e {p} finaliza'], goal: ['GOOOOL DO {TEAM}! Troca de passes envolvente e {p} só completa{assist}!', 'GOOOOL! Tabelinha entre {c} e {p}, que bate firme pro fundo da rede!'], needC: false },
+    ponta: { w: 0.9, lead: ['{c} vai à linha de fundo e cruza, {p} cabeceia', '{c} cruza da ponta, {p} sobe no meio da zaga'], goal: ['GOOOOL! {c} vai à linha de fundo, cruza na medida e {p} cabeceia pro gol!', 'GOOOOL DE CABEÇA! Cruzamento de {c} e {p} sobe mais que todo mundo!'], needC: true },
+    contra: { w: 0.55, lead: ['Contra-ataque do {team}! {p} sai em velocidade e bate', 'O {team} rouba no meio e puxa o contra-ataque, {p} finaliza'], goal: ['GOOOOL DE CONTRA-ATAQUE! O {team} rouba, sai em velocidade e {p} finaliza{assist}!', 'GOOOOL! Contra-ataque fulminante e {p} não perdoa{assist}!'], needC: false },
+    longe: { w: 0.5, lead: ['{p} arrisca de fora da área', '{p} solta a bomba de longe'], goal: ['GOLAÇO DE FORA DA ÁREA! {p} solta a bomba e a bola morre no ângulo!', 'QUE PANCADA! {p} arrisca de longe e acerta um chute indefensável{assist}!'], needC: false, far: true },
+    individual: { w: 0.45, lead: ['{p} passa pelo marcador e chuta', '{p} dribla dois e finaliza'], goal: ['QUE JOGADA! {p} passa por dois marcadores e bate pro gol!', 'GOOOOL! {p} parte pra cima, deixa a zaga no chão e marca!'], needC: false, solo: true },
+    lancamento: { w: 0.45, lead: ['{c} lança nas costas da zaga, {p} domina e finaliza', 'Bola longa de {c}, {p} ganha na corrida e bate'], goal: ['GOOOOL! {c} lança nas costas da zaga e {p} toca na saída do goleiro!', 'GOOOOL! Lançamento de {c} e {p} ganha na corrida pra marcar!'], needC: true },
+    escanteio: { w: 0.4, lead: ['Escanteio cobrado por {c}, {p} sobe e cabeceia', '{c} cobra o escanteio e {p} desvia'], goal: ['GOOOOL DE ESCANTEIO! {c} cobra e {p} sobe mais que todo mundo!', 'GOOOOL! Na cobrança de escanteio de {c}, {p} testa firme!'], needC: true, corner: true },
+    falta: { w: 0.16, lead: ['Falta perigosa: {p} cobra direto', '{p} bate a falta por cima da barreira'], goal: ['GOLAÇO DE FALTA! {p} bate por cima da barreira e não dá chance!', 'GOOOOL DE FALTA! {p} coloca a bola onde o goleiro não alcança!'], needC: false, far: true, solo: true },
+    rebote: { w: 0.25, lead: ['Bate-rebate na área, {p} pega a sobra e chuta'], goal: ['GOOOOL! O goleiro solta o rebote e {p} aproveita!', 'GOOOOL! Bate-rebate na área e {p} empurra pras redes!'], needC: false, solo: true },
+  };
+  const OUT = {
+    save: [', mas {gk} defende.', ' — {gk} segura firme.', ', {gk} espalma.'],
+    bigSave: [' — DEFESAÇA DE {GK}!', ' — QUE DEFESA DE {GK}!'],
+    blocked: [', mas a zaga trava!', ', mas o zagueiro se joga na frente!'],
+    blockedWall: [' e a bola explode na barreira!'],
+    off: [' pra fora.', ' por cima do gol.', ' e a bola passa raspando a trave!'],
+    miss: [' — E PERDE GOL FEITO!', ' — COMO NÃO ENTROU?!'],
+    woodwork: [' — NA TRAVE!', ' — NO TRAVESSÃO!'],
+  };
+  const RESTART = {
+    lateral: ['Lateral para o {team}.', 'Bola pela lateral: é do {team}.'],
+    falta: ['Falta de {f} em {p}. Bola parada para o {team}.', '{f} para {p} com falta. Cobrança para o {team}.'],
+    escanteio: ['Escanteio para o {team}.', 'A bola desvia e sai: escanteio para o {team}.'],
+  };
   const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => (v[k] ?? ''));
 
   // ---------- montagem dos times ----------
@@ -128,6 +155,9 @@
   // ---------- simulação ----------
   function simulate(opts) {
     const R = rng(opts.seed || 1);
+    // Sequência separada só para o "como" (tipo de jogada, bolas paradas, frases):
+    // não consome a sequência do resultado, então placares e calibragem não mudam.
+    const P = rng((((opts.seed || 1) ^ 0x5bd1e995) >>> 0) || 7);
     const H = prepTeam(opts.home, 'home'), A = prepTeam(opts.away, 'away');
     const teams = { home: H, away: A };
     // forma do dia: o que permite zebra. Desvio ~1 ponto de overall.
@@ -148,6 +178,36 @@
     const pickAssist = (t, shooter) => { const c = onField(t).filter((p) => p !== shooter); return c.length ? R.weighted(c, (p) => (ASSIST[p.slot] || 1) * Math.exp((skill(p, K_PASS) - 92) * 0.1)) : null; };
     const pickFouler = (t) => R.weighted(onField(t), (p) => (FOUL[p.slot] || 1) * (p.yc ? 0.45 : 1)); // amarelado se cuida
 
+    // tipo de jogada coerente com o lance: chance clara não sai de longe; com assistência
+    // vale cruzamento/lançamento/escanteio, sem assistência a jogada é individual
+    function choosePlay(att, defT, shooter, assist, minute, { big = false, blocked = false } = {}) {
+      const kinds = Object.keys(PLAY).filter((k) => {
+        const pl = PLAY[k];
+        if (pl.needC && !assist) return false;
+        if (pl.solo && assist && k !== 'falta') return false;
+        if (k === 'falta' && assist) return false;
+        if (big && pl.far) return false;
+        if (blocked && k === 'rebote') return false;
+        return true;
+      });
+      const g = GROUP[shooter.slot];
+      const losingDef = score[defT.side] < score[att.side] && minute > 55; // quem perde se lança e toma contra-ataque
+      const play = P.weighted(kinds, (k) => {
+        let w = PLAY[k].w;
+        if (k === 'longe') w *= g === 'M' ? 1.6 : g === 'A' ? 0.6 : 1;
+        if (k === 'escanteio' || k === 'ponta') w *= g === 'D' ? 2.2 : shooter.slot === 'ATA' ? 1.4 : 1;
+        if (k === 'individual') w *= Math.exp(((shooter.attrs?.drible ?? shooter.overall) - shooter.overall) * 0.08);
+        if (k === 'contra') w *= losingDef ? 2 : 1;
+        if (k === 'troca') w *= assist && GROUP[assist.slot] === 'M' ? 1.3 : 1;
+        return w;
+      });
+      return play;
+    }
+    function playVars(att, defT, shooter, assist, gk) {
+      return { team: att.name, TEAM: att.name.toUpperCase(), p: shooter.name, c: assist?.name || '', gk: gk?.name || 'o goleiro', GK: (gk?.name || 'o goleiro').toUpperCase(), assist: assist ? `, passe de ${assist.name}` : '' };
+    }
+    const leadText = (play, v) => fill(P.pick(PLAY[play].lead), v);
+
     function doSub(t, out, minute, add, reason) {
       if (t.subs >= 5) return null;
       const avail = t.bench.filter((p) => !t.used.includes(p));
@@ -162,7 +222,7 @@
       return inn;
     }
 
-    function goal(att, defT, shooter, assist, minute, add, kind) {
+    function goal(att, defT, shooter, assist, minute, add, kind, play) {
       score[att.side]++;
       shooter.goals++; shooter.rating += 1.1;
       if (assist) { assist.assists++; assist.rating += 0.6; }
@@ -170,9 +230,15 @@
       onField(defT).filter((p) => GROUP[p.slot] === 'D').forEach((p) => { p.rating -= 0.1; });
       momentum += att.side === 'home' ? 0.25 : -0.25;
       const late = minute >= 85;
-      const pool = kind === 'pen' ? T.penGoal : late && R.chance(0.6) ? T.goalLate : T.goal;
-      push({ min: minute, add, side: att.side, type: 'goal', important: true, player: shooter.name, assist: assist?.name, pen: kind === 'pen',
-        text: fill(R.pick(pool), { TEAM: att.name.toUpperCase(), team: att.name, p: shooter.name, gk: gk?.name || 'o goleiro', min: fmtMin(minute, add), assist: assist ? `, assistência de ${assist.name}` : '' }) });
+      const isLate = kind !== 'pen' && late && R.chance(0.6);
+      const pool = kind === 'pen' ? T.penGoal : isLate ? T.goalLate : T.goal;
+      let text = fill(R.pick(pool), { TEAM: att.name.toUpperCase(), team: att.name, p: shooter.name, gk: gk?.name || 'o goleiro', min: fmtMin(minute, add), assist: assist ? `, assistência de ${assist.name}` : '' });
+      if (play) {
+        text = fill(P.pick(PLAY[play].goal), playVars(att, defT, shooter, assist, gk));
+        if (isLate) text = `AOS ${fmtMin(minute, add)}! ${text}`;
+      }
+      push({ min: minute, add, side: att.side, type: 'goal', important: true, player: shooter.name, assist: assist?.name, pen: kind === 'pen', play, by: assist?.name,
+        text });
     }
 
     function card(t, p, minute, add, straight) {
@@ -221,14 +287,23 @@
       const assist = R.chance(0.72) ? pickAssist(att, shooter) : null;
       const big = R.chance(0.17 + urgency * 0.1);
       stats[att.side].shots++;
-      if (!big && R.chance(0.22)) { push({ min: minute, add, side: att.side, type: 'shot', text: fill(R.pick(T.blocked), { p: shooter.name }) }); return; }
+      const gkP = Ld.gkP;
+      // descreve a jogada: construção + desfecho (a sequência R continua sendo consumida igual)
+      const described = (base, out, opt) => {
+        const play = choosePlay(att, defT, shooter, assist, minute, opt);
+        if (play === 'escanteio') stats[att.side].corners++;
+        const v = playVars(att, defT, shooter, assist, gkP);
+        const pool = out === 'blocked' && play === 'falta' ? OUT.blockedWall : OUT[out];
+        return { play, by: assist?.name, player: shooter.name, text: leadText(play, v) + fill(P.pick(pool), v), base };
+      };
+      if (!big && R.chance(0.22)) { const base = R.pick(T.blocked); const d = described(base, 'blocked', { blocked: true }); push({ min: minute, add, side: att.side, type: 'shot', blocked: true, play: d.play, by: d.by, player: d.player, text: d.text }); return; }
       const onTarget = R.chance(big ? 0.58 : 0.4);
       const gk = Ld.gkP;
       const gkEff = Ld.gk;
       if (!onTarget) {
-        if (R.chance(0.08)) { push({ min: minute, add, side: att.side, type: 'woodwork', important: true, text: fill(R.pick(T.woodwork), { p: shooter.name }) }); return; }
-        if (big) { shooter.rating -= 0.35; push({ min: minute, add, side: att.side, type: 'miss', important: true, text: fill(R.pick(T.miss), { p: shooter.name, gk: gk?.name || 'o goleiro' }) }); }
-        else if (R.chance(0.5)) push({ min: minute, add, side: att.side, type: 'shot', text: fill(R.pick(T.offTarget), { p: shooter.name }) });
+        if (R.chance(0.08)) { R.pick(T.woodwork); const d = described(null, 'woodwork', { big }); push({ min: minute, add, side: att.side, type: 'woodwork', important: true, play: d.play, by: d.by, player: d.player, text: d.text }); return; }
+        if (big) { shooter.rating -= 0.35; R.pick(T.miss); const d = described(null, 'miss', { big: true }); push({ min: minute, add, side: att.side, type: 'miss', important: true, play: d.play, by: d.by, player: d.player, text: d.text }); }
+        else if (R.chance(0.5)) { R.pick(T.offTarget); const d = described(null, 'off', {}); push({ min: minute, add, side: att.side, type: 'shot', off: true, play: d.play, by: d.by, player: d.player, text: d.text }); }
         return;
       }
       stats[att.side].onTarget++;
@@ -239,13 +314,16 @@
         return;
       }
       const pGoal = clamp((big ? 0.56 : 0.31) * Math.exp(0.075 * (skill(shooter, K_SHOT) + att.form - gkEff)), 0.08, 0.85);
-      if (R.chance(pGoal)) { goal(att, defT, shooter, assist, minute, add); return; }
+      if (R.chance(pGoal)) { goal(att, defT, shooter, assist, minute, add, null, choosePlay(att, defT, shooter, assist, minute, { big })); if (PLAY[events[events.length - 1].play]?.corner) stats[att.side].corners++; return; }
       stats[defT.side].saves++;
       if (gk) { gk.saves++; gk.rating += big ? 0.45 : 0.15; }
-      if (R.chance(0.35)) stats[att.side].corners++;
+      const toCorner = R.chance(0.35);
+      if (toCorner) stats[att.side].corners++;
       const v = { p: shooter.name, gk: gk?.name || 'o zagueiro', GK: (gk?.name || 'o zagueiro').toUpperCase(), defteam: defT.name };
-      if (big) push({ min: minute, add, side: att.side, type: 'save', important: true, text: fill(R.pick(T.bigSave), v) });
-      else push({ min: minute, add, side: att.side, type: 'save', text: fill(R.pick(T.saved), v) });
+      R.pick(big ? T.bigSave : T.saved);
+      const d = described(null, big ? 'bigSave' : 'save', { big });
+      push({ min: minute, add, side: att.side, type: 'save', important: big || undefined, play: d.play, by: d.by, player: d.player, corner: toCorner || undefined, text: d.text });
+      if (toCorner) push({ min: minute, add, side: att.side, type: 'restart', kind: 'escanteio', text: fill(P.pick(RESTART.escanteio), { team: att.name }) });
     }
 
     function minuteTick(minute, add) {
@@ -256,6 +334,7 @@
       momentum = clamp(momentum * 0.93 + R.normal() * 0.05, -1, 1);
       // ataques (jogo mais aberto no fim quando alguém está perdendo)
       const open = minute > 70 && score.home !== score.away ? 0.06 : 0;
+      const before = events.length;
       if (R.chance(0.36 + open)) attack(R.chance(pHome) ? H : A, minute, add);
       // faltas e cartões
       for (const t of [H, A]) {
@@ -263,6 +342,13 @@
           stats[t.side].fouls++;
           const f = pickFouler(t);
           if (R.chance(f.yc ? 0.07 : 0.12)) card(t, f, minute, add, R.chance(0.015));
+          // falta sem cartão: às vezes vira lance de bola parada na transmissão
+          else if (events.length === before && P.chance(0.45)) {
+            const kickT = teams[other(t.side)];
+            const victim = P.pick(onField(kickT).filter((x) => x.slot !== 'GOL'));
+            if (victim) push({ min: minute, add, side: kickT.side, type: 'restart', kind: 'falta', at: P.int(25, 80), fouler: f.name, player: victim.name,
+              text: fill(P.pick(RESTART.falta), { f: f.name, p: victim.name, team: kickT.name }) });
+          }
         }
         // lesões
         if (R.chance(0.0022)) {
@@ -274,6 +360,15 @@
             if (!doSub(t, p, minute, add, 'lesão')) { p.on = false; push({ min: minute, add, side: t.side, type: 'info', text: fill(T.injuryNoSub[0], { p: p.name, team: t.name }) }); }
           }
         }
+      }
+      // lateral (só em minuto sem outro lance, para não atropelar a jogada na transmissão)
+      if (events.length === before && P.chance(0.16)) {
+        const t = P.chance(pHome) ? H : A;
+        push({ min: minute, add, side: t.side, type: 'restart', kind: 'lateral', quiet: true, text: fill(P.pick(RESTART.lateral), { team: t.name }) });
+      } else if (events.length === before && P.chance(0.04)) {
+        const t = P.chance(pHome) ? H : A;
+        stats[t.side].corners++;
+        push({ min: minute, add, side: t.side, type: 'restart', kind: 'escanteio', text: fill(P.pick(RESTART.escanteio), { team: t.name }) });
       }
       // substituições táticas entre 58' e 80'
       if (!add && minute >= 58 && minute <= 80) {

@@ -46,6 +46,10 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
   - Lesões tiram o jogador de 1 a 4 jogos e expulsões suspendem; a escalação é completada automaticamente com os disponíveis. "Desfazer" reverte tudo isso.
   - Transmissão (`#/jogo/ID`): Normal (1 min = 1 s), Rápido (3 min = 1 s) ou Direto pro resultado, pausando nos lances importantes.
     Com **ao vivo** marcado, todos assistem juntos e o placar só aparece (e conta na tabela) depois do apito final.
+  - Jogadas no estilo Haxball: cada finalização tem um tipo (tabela, ponta e cruzamento, contra-ataque, chute de fora,
+    jogada individual, lançamento, escanteio, falta direta, rebote) que muda a narração e a animação no campo. O motor também
+    narra laterais, faltas e escanteios. Tudo isso sai de uma sequência aleatória separada: o resultado e a calibragem não mudam.
+  - No campo, o jogo corrido tem marcação encostando, divididas, dribles, inversões, recuo pro goleiro, lateral e tiro de meta.
 - **Tabela**: classificação com G6 (verde), playoffs do 7º ao 10º (amarelo) e Z4 (vermelho).
 - **Ajuste de pontos** (*Admin → Pontos*): punição ou bônus (ex.: `-3`) com motivo obrigatório. O ajuste aparece ao lado dos pontos
   e o motivo fica listado embaixo da tabela; dá para anunciar nas notícias e desfazer depois.

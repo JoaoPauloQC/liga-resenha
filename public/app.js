@@ -816,13 +816,17 @@ window.addEventListener('hashchange', stopWatch);
 const holdOf = (e, sp) => (typeof LREngine.holdAfter === 'function' ? LREngine.holdAfter(e, sp) : 0);
 const EV_ICON = { goal: '⚽', red: '🟥', yellow: '🟨', injury: '🤕', sub: '🔁', save: '🧤', penSave: '🧤', woodwork: '🥅', miss: '😱', penalty: '⚠️', penMiss: '❌',
   half: '⏸', end: '🏁', kickoff: '▶', second: '▶', added: '⏱', shootGoal: '✅', shootMiss: '❌', shootoutStart: '🎯', shootoutEnd: '🏆', shot: '👟', info: '·' };
+const RESTART_ICON = { lateral: '↔️', falta: '✋', escanteio: '🚩' };
+const evIcon = (e) => (e.type === 'restart' ? RESTART_ICON[e.kind] || '·' : EV_ICON[e.type] || '·');
 const clockOf = (e) => (e.min === 120 ? 'Pên.' : e.add ? `${e.min}+${e.add}'` : `${e.min}'`);
 
 // Campo ao vivo: titulares como botõezinhos e um jogo contínuo por baixo da narração.
-// Entre os lances o time com a bola troca passes e avança, perde a bola de vez em quando
-// (na proporção da posse do jogo) e os dois times andam juntos acompanhando a bola.
-// Os lances narrados (chute, gol, defesa...) entram por cima. É só ilustração:
-// o resultado vem do motor. O mandante ataca para a direita.
+// Inspirado no Haxball: a bola quase nunca para. Quem marca encosta no portador, há divididas,
+// dribles, inversões, recuo pro goleiro, bola pela lateral e pela linha de fundo.
+// Os lances narrados (chute, gol, defesa...) entram por cima, cada um construído do jeito que o
+// motor descreveu: tabela, ponta e cruzamento, contra-ataque, chute de fora, jogada individual,
+// lançamento, escanteio, falta ou rebote. É só ilustração: o resultado vem do motor.
+// O mandante ataca para a direita.
 function makeLivePitch(el, m, sim) {
   const other = (s) => (s === 'home' ? 'away' : 'home');
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -845,7 +849,7 @@ function makeLivePitch(el, m, sim) {
       used.add(i);
       const s = slots[i] || { x: 50, y: 50, pos: want };
       const lat = side === 'home' ? s.x : 100 - s.x;
-      const d = { side, name: p.name, gk: s.pos === 'GOL', base: clamp(4 + (92 - s.y) * 0.55, 3, 50), top: 8 + lat * 0.84, wob: 0, out: false, el: document.createElement('div') };
+      const d = { side, name: p.name, gk: s.pos === 'GOL', base: clamp(4 + (92 - s.y) * 0.55, 3, 50), top: 8 + lat * 0.84, wob: 0, run: false, out: false, el: document.createElement('div') };
       d.el.className = 'lp-dot';
       d.el.style.setProperty('--c1', team.color1); d.el.style.setProperty('--c2', team.color2);
       d.el.innerHTML = `<b>${s.pos === 'GOL' ? 'G' : ''}</b><span>${esc(p.name)}</span>`;
@@ -861,31 +865,52 @@ function makeLivePitch(el, m, sim) {
   const share = (side) => (side === 'home' ? homeShare : 1 - homeShare);
 
   let ball = { x: 50, y: 50 }, owner = null, poss = null;
-  // bola parada: posições travadas (pênalti, falta) e a cobrança armada
+  // bola parada: posições travadas (pênalti, falta, escanteio, lateral) e a cobrança armada
   const fixed = new Map();
   let pen = null; // { side, taker } enquanto o pênalti não foi batido
+  let queued = null; // bola parada que chegou no meio de uma jogada: roda quando ela acabar
   let halted = true, playing = true, speed = 1, busyUntil = 0, timers = [];
   const now = () => Date.now();
   const later = (fn, ms) => timers.push(setTimeout(fn, ms / speed));
   const clearLater = () => { timers.forEach(clearTimeout); timers = []; };
-  const busy = (ms) => { busyUntil = now() + ms / speed; };
+  const busy = (ms) => { busyUntil = Math.max(busyUntil, now() + ms / speed); };
+  const isBusy = () => now() < busyUntil;
 
-  // onde cada um deve estar: posição da formação + o bloco todo anda com a bola
-  function spot(d) {
-    if (fixed.has(d)) return fixed.get(d);
-    if (d === owner) return { left: ball.x, top: ball.y };
+  // onde cada um estaria pela formação: o bloco todo anda com a bola; quem "dá a corrida" passa da linha
+  function baseSpot(d) {
     const bd = depthOf(d.side, ball.x);
     const attacking = poss === d.side;
     let depth;
     if (d.gk) depth = clamp(4 + (bd - 50) * 0.07, 2.5, 10);
     else {
-      depth = d.base + (bd - 50) * (attacking ? 0.5 : 0.38) + (attacking ? 5 : poss ? -3 : 0);
-      depth = clamp(Math.max(depth, 6 + d.base * 0.4), 4, 92);
+      depth = d.base + (bd - 50) * (attacking ? 0.62 : 0.4) + (attacking ? 5 : poss ? -3 : 0) + (attacking && d.run ? 9 : 0);
+      depth = clamp(Math.max(depth, 6 + d.base * 0.4), 4, 94);
     }
     const top = d.gk ? 50 + (ball.y - 50) * 0.2 : d.top + (ball.y - d.top) * 0.18 + d.wob;
     return { left: X(d.side, depth), top: clamp(top, 5, 95) };
   }
+  // marcação: os dois mais perto da bola saem da posição; um encosta no portador, o outro fecha o caminho do gol
+  let press = new Map();
+  function computePress() {
+    press = new Map();
+    if (!poss || !owner || halted || fixed.size || owner.gk) return;
+    const def = other(poss);
+    const back = X(def, 0) < 50 ? -1 : 1;
+    outfield(def).map((d) => ({ d, p: baseSpot(d) }))
+      .sort((a, b) => Math.hypot(a.p.left - ball.x, a.p.top - ball.y) - Math.hypot(b.p.left - ball.x, b.p.top - ball.y))
+      .slice(0, 2).forEach(({ d, p }, i) => {
+        const k = i ? 0.55 : 0.85;
+        press.set(d, { left: clamp(p.left + (ball.x + back * (i ? 7 : 3) - p.left) * k, 2, 98), top: clamp(p.top + (ball.y + d.wob - p.top) * k, 4, 96) });
+      });
+  }
+  function spot(d) {
+    if (fixed.has(d)) return fixed.get(d);
+    if (d === owner) return { left: ball.x, top: ball.y };
+    if (press.has(d)) return press.get(d);
+    return baseSpot(d);
+  }
   function draw() {
+    computePress();
     const W = root.clientWidth, H = root.clientHeight;
     const at = (x, y) => `translate3d(${(x * W) / 100}px, ${(y * H) / 100}px, 0) translate(-50%, -50%)`;
     for (const d of all()) {
@@ -895,12 +920,10 @@ function makeLivePitch(el, m, sim) {
     }
     ballEl.style.transform = at(ball.x, ball.y);
   }
-  const setBall = (x, y, o = null) => { ball = { x: clamp(x, 0.5, 99.5), y: clamp(y, 2, 98) }; owner = o; draw(); };
+  const setBall = (x, y, o = null) => { ball = { x: clamp(x, 0.5, 99.5), y: clamp(y, 1, 99) }; owner = o; if (o) poss = o.side; draw(); };
   const give = (d) => { if (!d) return; owner = null; const p = spot(d); owner = d; poss = d.side; ball = { x: p.left, y: p.top }; draw(); };
-  const nearest = (list, x, y) => list.slice().sort((a, b) => {
-    const pa = spot(a), pb = spot(b);
-    return Math.hypot(pa.left - x, pa.top - y) - Math.hypot(pb.left - x, pb.top - y);
-  })[0] || null;
+  const dist = (d, x, y) => { const p = spot(d); return Math.hypot(p.left - x, p.top - y); };
+  const nearest = (list, x, y) => list.slice().sort((a, b) => dist(a, x, y) - dist(b, x, y))[0] || null;
   const byName = (side, text) => {
     if (!text) return null;
     const list = side ? onField(side) : onField('home').concat(onField('away'));
@@ -917,70 +940,264 @@ function makeLivePitch(el, m, sim) {
     clearTimeout(flashT); flashT = setTimeout(() => flash.classList.remove('on'), ms / speed);
   };
   const kickoff = (side) => {
-    poss = side; owner = null; ball = { x: 50, y: 50 };
+    fixed.clear(); poss = side; owner = null; ball = { x: 50, y: 50 };
     const c = outfield(side).sort((a, b) => b.base - a.base)[0];
     if (c) { owner = c; }
     draw();
   };
   const restartFrom = (side) => { const g = gkOf(side); if (g) give(g); else give(nearest(outfield(side), X(side, 10), 50)); };
+  // bola longa: viaja mais devagar que um passe
+  const longBall = (x, y) => { owner = null; ballEl.classList.add('long'); setBall(x, y); later(() => ballEl.classList.remove('long'), 900); };
 
-  // um passo de jogo corrido: passe, condução ou perda de bola
+  // dividida: a bola fica solta e quem chegar primeiro leva (o mais perto tem mais chance)
+  function loose(x, y, favor, ms = 450) {
+    owner = null; setBall(x, y);
+    later(() => {
+      const a = nearest(outfield(favor), ball.x, ball.y), b = nearest(outfield(other(favor)), ball.x, ball.y);
+      const da = a ? dist(a, ball.x, ball.y) : 999, db = b ? dist(b, ball.x, ball.y) : 999;
+      const win = Math.random() < (db + 4) / (da + db + 8) ? a : b;
+      if (win) { pulse(win); give(win); }
+    }, ms);
+  }
+  // lateral: o cobrador vai até a linha, cobra com as mãos para o companheiro mais perto
+  function throwIn(side, x, edge) {
+    busy(1900);
+    const tx = clamp(x, 5, 95), ty = edge < 50 ? 1.5 : 98.5;
+    const thrower = nearest(outfield(side), tx, ty);
+    if (!thrower) return;
+    fixed.set(thrower, { left: tx, top: ty });
+    ball = { x: tx, y: ty }; owner = thrower; poss = side; draw();
+    later(() => {
+      fixed.delete(thrower);
+      const mate = nearest(outfield(side).filter((d) => d !== thrower), tx, ty < 50 ? 20 : 80);
+      give(mate || thrower);
+    }, 1200);
+  }
+  // tiro de meta: o goleiro ajeita a bola na pequena área e sai curto ou dá o chutão
+  function goalKick(side) {
+    busy(2800);
+    fixed.clear();
+    const g = gkOf(side);
+    owner = null; poss = side;
+    ball = { x: X(side, 6), y: rnd(40, 60) };
+    if (g) { fixed.set(g, { left: X(side, 4.5), top: ball.y }); owner = g; }
+    draw();
+    later(() => {
+      fixed.clear();
+      if (Math.random() < 0.4) { give(nearest(outfield(side).filter((d) => d.base < 25), X(side, 14), rnd(20, 80)) || outfield(side)[0]); return; }
+      longBall(X(side, rnd(48, 64)), rnd(22, 78));
+      later(() => loose(ball.x, ball.y, side, 0), 850);
+    }, 1200);
+  }
+  // escanteio: cobrador na bandeirinha, atacantes e zagueiros misturados na área, goleiro na linha
+  function stageCorner(side, topFlank, taker) {
+    fixed.clear(); owner = null; poss = side;
+    const ty = topFlank ? 1.5 : 98.5, cx = X(side, 99.3);
+    const att = outfield(side).slice().sort((a, b) => b.base - a.base);
+    const t = taker && !taker.out ? taker : att[3] || att[0];
+    if (!t) return null;
+    fixed.set(t, { left: cx, top: ty });
+    ball = { x: cx, y: ty }; owner = t;
+    att.filter((d) => d !== t).slice(0, 4).forEach((d, i) => fixed.set(d, { left: X(side, rnd(85, 92)), top: 35 + i * 9.5 + rnd(-2, 2) }));
+    outfield(other(side)).sort((a, b) => a.base - b.base).slice(0, 5).forEach((d, i) => fixed.set(d, { left: X(side, rnd(88, 95)), top: 33 + i * 8.5 + rnd(-2, 2) }));
+    const g = gkOf(other(side)); if (g) fixed.set(g, { left: X(side, 98), top: 50 });
+    draw();
+    return t;
+  }
+  // escanteio que não vira chute: cruzamento, a defesa afasta (ou o goleiro sai e pega)
+  function corner(side) {
+    clearLater(); busy(4200);
+    stageCorner(side, Math.random() < 0.5);
+    later(() => { owner = null; ballEl.classList.add('long'); setBall(X(side, rnd(87, 93)), rnd(38, 62)); }, 1100);
+    later(() => {
+      ballEl.classList.remove('long');
+      const def = other(side), g = gkOf(def);
+      fixed.clear();
+      if (g && Math.random() < 0.3) { pulse(g); give(g); return; }
+      pulse(nearest(outfield(def), ball.x, ball.y));
+      loose(X(side, rnd(58, 72)), rnd(18, 82), def, 600);
+    }, 1900);
+  }
+  // falta: bola parada no lugar, cobrador atrás dela e barreira se for perto da área
+  function stageFreeKick(kick, taker, fouler) {
+    fixed.clear(); owner = null; poss = kick;
+    const t = taker || nearest(outfield(kick), ball.x, ball.y);
+    if (t) fixed.set(t, { left: X(kick, depthOf(kick, ball.x) - 2.5), top: ball.y + 1 });
+    if (depthOf(kick, ball.x) > 62) {
+      const goalX = X(kick, 100);
+      const wall = outfield(other(kick)).filter((d) => d !== fouler).sort((a, b) => dist(a, ball.x, ball.y) - dist(b, ball.x, ball.y)).slice(0, 3);
+      const wx = ball.x + (goalX - ball.x) * 0.28, wy = ball.y + (50 - ball.y) * 0.28;
+      wall.forEach((d, i) => fixed.set(d, { left: wx, top: wy + (i - 1) * 3.2 }));
+    }
+    pulse(fouler);
+    draw();
+    return t;
+  }
+  // a cobrança: de perto da área é cruzamento na área; de longe, passe curto
+  function takeFreeKick(kick, t) {
+    fixed.clear();
+    if (depthOf(kick, ball.x) > 66) { longBall(X(kick, rnd(86, 92)), rnd(35, 65)); later(() => loose(ball.x, ball.y, kick, 0), 900); }
+    else if (t) give(t);
+    else draw();
+  }
+  // Falta com cartão: a bola para onde estava, quem sofreu cobra dali.
+  function stageFoul(foulSide, fouler) {
+    clearLater(); busy(3000);
+    const kick = other(foulSide);
+    const t = stageFreeKick(kick, null, fouler);
+    later(() => takeFreeKick(kick, t), 2300);
+  }
+
+  // um passo de jogo corrido
   function step() {
-    if (halted || !playing || now() < busyUntil) return;
+    if (halted || !playing || isBusy() || fixed.size) return;
     for (const d of all()) d.wob = clamp(d.wob * 0.7 + rnd(-1.2, 1.2), -2.5, 2.5);
     if (!poss || !owner || owner.out) { give(nearest(outfield(poss || 'home'), ball.x, ball.y)); return; }
-    const side = poss, bd = depthOf(side, ball.x);
-    // perde a bola mais quando tem menos posse e quanto mais perto do gol adversário
-    const pLose = 0.1 * (share(other(side)) / 0.5) + (bd > 70 ? 0.08 : 0);
-    if (Math.random() < pLose) { give(nearest(outfield(other(side)), ball.x, ball.y)); return; }
-    if (owner.gk) { give(nearest(outfield(side).filter((d) => d.base < 25), ball.x, ball.y) || outfield(side)[0]); return; }
-    if (Math.random() < 0.3 && bd < 75) { // conduz
-      const p = spot(owner);
-      setBall(X(side, depthOf(side, p.left) + rnd(4, 8)), p.top + rnd(-5, 5), owner);
+    const side = poss, opp = other(side), bd = depthOf(side, ball.x), here = spot(owner);
+    // de vez em quando um atacante dá a corrida nas costas da zaga
+    if (Math.random() < 0.3) {
+      outfield(side).forEach((d) => { d.run = false; });
+      const fw = outfield(side).filter((d) => d.base > 28 && d !== owner);
+      if (fw.length && Math.random() < 0.6) fw[Math.floor(Math.random() * fw.length)].run = true;
+    }
+    // goleiro com a bola: sai curto com o zagueiro ou dá o chutão pro meio
+    if (owner.gk) {
+      if (Math.random() < 0.35) { busy(1400); longBall(X(side, rnd(45, 62)), rnd(20, 80)); later(() => loose(ball.x, ball.y, side, 0), 850); }
+      else give(nearest(outfield(side).filter((d) => d.base < 25), ball.x, ball.y) || outfield(side)[0]);
       return;
     }
-    // passe: prefere quem está à frente, sem ser longe demais; perto da área recua às vezes
-    const here = spot(owner);
+    let q = Math.random();
+    // desarme: quem está marcando rouba (mais comum contra quem tem menos posse e perto da área)
+    const pLose = 0.08 * (share(opp) / 0.5) + (bd > 70 ? 0.07 : 0);
+    if ((q -= pLose) < 0) { const t = [...press.keys()][0] || nearest(outfield(opp), ball.x, ball.y); pulse(t); give(t); return; }
+    // dividida: a bola espirra
+    if ((q -= 0.07) < 0) { busy(700); loose(here.left + rnd(-6, 6), here.top + rnd(-9, 9), side); return; }
+    // bola pela lateral (mais comum quando a jogada está colada na linha)
+    const wide = here.top < 18 || here.top > 82;
+    if ((q -= wide ? 0.1 : 0.025) < 0) {
+      const edge = here.top < 50 ? 0 : 100;
+      busy(2600); owner = null; setBall(X(side, bd + rnd(2, 8)), edge < 50 ? 1 : 99);
+      later(() => throwIn(Math.random() < 0.7 ? opp : side, ball.x, edge), 450);
+      return;
+    }
+    // passou do ponto e saiu pela linha de fundo: tiro de meta
+    if (bd > 80 && (q -= 0.08) < 0) { busy(3400); owner = null; setBall(X(side, 100), rnd(15, 85)); later(() => goalKick(opp), 500); return; }
+    // inversão de jogo: bola longa pro outro lado do campo
+    if (bd > 30 && bd < 78 && (q -= 0.08) < 0) {
+      const far = outfield(side).filter((d) => d !== owner).sort((a, b) => Math.abs(spot(b).top - here.top) - Math.abs(spot(a).top - here.top))[0];
+      if (far && Math.abs(spot(far).top - here.top) > 30) { busy(900); ballEl.classList.add('long'); give(far); later(() => ballEl.classList.remove('long'), 900); return; }
+    }
+    // pressionado no campo de defesa: recua pro zagueiro ou pro goleiro
+    if (bd < 45 && press.size && (q -= 0.05) < 0) {
+      const g = gkOf(side), back = nearest(outfield(side).filter((d) => d !== owner && d.base < 20), X(side, 10), 50);
+      give(Math.random() < 0.5 && g ? g : back || g); return;
+    }
+    // drible: passa pelo marcador
+    if (bd < 85 && (q -= 0.13) < 0) { pulse([...press.keys()][0]); setBall(X(side, bd + rnd(6, 11)), clamp(here.top + rnd(-12, 12), 6, 94), owner); return; }
+    // conduz
+    if (bd < 75 && (q -= 0.18) < 0) { setBall(X(side, bd + rnd(4, 8)), here.top + rnd(-5, 5), owner); return; }
+    // passe: prefere quem está à frente (e quem deu a corrida), sem ser longe demais; perto da área recua às vezes
     const cands = outfield(side).filter((d) => d !== owner).map((d) => {
       const p = spot(d);
-      const gain = depthOf(side, p.left) - depthOf(side, here.left);
-      const dist = Math.hypot(p.left - here.left, p.top - here.top);
-      const w = Math.max(0.05, (bd > 72 ? 1 : 1 + gain / 12) * Math.exp(-dist / 28));
+      const gain = depthOf(side, p.left) - bd;
+      const w = Math.max(0.05, (bd > 72 ? 1 : 1 + gain / 12) * Math.exp(-Math.hypot(p.left - here.left, p.top - here.top) / 28)) * (d.run ? 1.8 : 1);
       return { d, w };
     });
     let r = Math.random() * cands.reduce((a, c) => a + c.w, 0);
     const pick = cands.find((c) => (r -= c.w) <= 0) || cands[0];
     if (pick) give(pick.d);
   }
+  let nextStep = 0;
   const loop = setInterval(() => {
     if (!document.body.contains(root)) { clearInterval(loop); clearLater(); return; }
-    if (now() >= nextStep) { step(); nextStep = now() + rnd(750, 1150) / speed; }
+    if (playing && queued && !isBusy() && !pen) { const e = queued; queued = null; restart(e); return; }
+    if (now() >= nextStep) { step(); nextStep = now() + rnd(550, 900) / speed; }
   }, 100);
-  let nextStep = 0;
 
-  // chute: a jogada é construída com passes até a área, o finalizador recebe e chuta
+  // jogadas antigas (sem o tipo) ganham um tipo coerente com a narração
+  function inferPlay(e) {
+    if (e.play) return e.play;
+    const t = e.text || '';
+    if (/cabece/i.test(t)) return Math.random() < 0.3 ? 'escanteio' : 'ponta';
+    if (/de longe|fora da área|bomba|indefens/i.test(t)) return 'longe';
+    return ['troca', 'troca', 'ponta', 'contra', 'individual', 'lancamento', 'rebote'][Math.floor(Math.random() * 7)];
+  }
+  // A finalização: a jogada é construída do jeito descrito e termina no chute pro alvo.
   function shot(side, e, target, after) {
-    clearLater();
-    const shooter = byName(side, e.player || e.text) || outfield(side).sort((a, b) => b.base - a.base)[0];
+    clearLater(); fixed.clear(); queued = null;
+    const opp = other(side);
+    const play = inferPlay(e);
+    const shooter = byName(side, e.player) || byName(side, e.text) || outfield(side).sort((a, b) => b.base - a.base)[0];
+    if (!shooter) return 0;
+    const creator = byName(side, e.by) || outfield(side).filter((d) => d !== shooter).sort((a, b) => Math.abs(b.top - 50) - Math.abs(a.top - 50))[0] || shooter;
     const steps = [];
-    // recupera a bola se estava com o outro time
-    if (poss !== side || !owner || owner.side !== side) steps.push(() => give(nearest(outfield(side), ball.x, ball.y)));
-    // um ou dois passes pra frente, até a intermediária
+    const S = (fn, ms = 480) => steps.push([fn, ms]);
+    const recover = () => { if (poss !== side || !owner || owner.side !== side) give(nearest(outfield(side), ball.x, ball.y)); };
     const relay = (depth) => () => {
       if (depthOf(side, ball.x) >= depth - 4) return;
-      const cands = outfield(side).filter((d) => d !== shooter && d !== owner);
-      const best = cands.sort((a, b) => Math.abs(depthOf(side, spot(a).left) - depth) - Math.abs(depthOf(side, spot(b).left) - depth))[0];
+      const best = outfield(side).filter((d) => d !== shooter && d !== owner)
+        .sort((a, b) => Math.abs(depthOf(side, spot(a).left) - depth) - Math.abs(depthOf(side, spot(b).left) - depth))[0];
       if (best) give(best);
     };
-    steps.push(relay(48), relay(62));
-    // passe pro espaço: o finalizador chega na bola dentro/na entrada da área
-    steps.push(() => { owner = null; poss = side; ball = { x: X(side, rnd(76, 86)), y: rnd(30, 70) }; owner = shooter; pulse(shooter); draw(); });
-    const gap = 520;
-    steps.forEach((f, i) => later(f, i * gap));
-    const tShot = steps.length * gap + 650;
+    // d fica com a bola naquele ponto do campo (os outros se ajeitam em volta)
+    const carry = (d, depth, y) => () => { const who = d && !d.out ? d : shooter; pulse(who); setBall(X(side, depth), y, who); };
+    const beat = () => pulse(nearest(outfield(opp), ball.x, ball.y));
+    const flank = spot(creator).top < 50 ? 9 : 91;
+    let shotMs = 150;
+    switch (play) {
+      case 'ponta': // vai à linha de fundo pela ponta e cruza; o finalizador cabeceia
+        S(recover, 380); S(relay(50)); S(carry(creator, rnd(66, 72), flank)); S(carry(creator, rnd(90, 94), flank < 50 ? 7 : 93), 520);
+        S(() => { owner = null; ballEl.classList.add('long'); setBall(X(side, rnd(87, 91)), rnd(40, 60)); }, 560);
+        S(() => { ballEl.classList.remove('long'); carry(shooter, depthOf(side, ball.x), ball.y)(); }, 200);
+        break;
+      case 'contra': // rouba lá atrás, bola longa e arrancada
+        S(() => { const d = nearest(outfield(side).filter((x) => x.base < 35), X(side, 30), ball.y) || creator; carry(d, rnd(24, 34), rnd(30, 70))(); }, 380);
+        S(() => { ballEl.classList.add('long'); carry(shooter, rnd(55, 62), rnd(28, 72))(); }, 560);
+        S(() => { ballEl.classList.remove('long'); carry(shooter, rnd(71, 76), clamp(ball.y + rnd(-10, 10), 30, 70))(); }, 400);
+        S(carry(shooter, rnd(84, 88), rnd(38, 62)), 360);
+        break;
+      case 'longe': // toca até a intermediária e solta a bomba
+        S(recover, 380); S(relay(48)); S(relay(60)); S(carry(shooter, rnd(67, 73), rnd(30, 70)), 600); shotMs = 300;
+        break;
+      case 'individual': // recebe e parte pra cima, passando por dois
+        S(recover, 380); S(relay(50)); S(carry(shooter, rnd(58, 63), rnd(28, 72)));
+        S(() => { beat(); carry(shooter, rnd(70, 74), clamp(ball.y + rnd(-14, 14), 18, 82))(); });
+        S(() => { beat(); carry(shooter, rnd(79, 83), clamp(ball.y + rnd(-12, 12), 26, 74))(); });
+        S(carry(shooter, rnd(86, 89), rnd(38, 62)), 360);
+        break;
+      case 'lancamento': // lá de trás, por cima da zaga
+        S(recover, 380); S(carry(creator, rnd(36, 46), rnd(30, 70)));
+        S(() => { owner = null; ballEl.classList.add('long'); setBall(X(side, rnd(80, 85)), rnd(34, 66)); }, 700);
+        S(() => { ballEl.classList.remove('long'); carry(shooter, depthOf(side, ball.x) + 2, ball.y)(); }, 380);
+        S(carry(shooter, rnd(87, 90), rnd(40, 60)), 340);
+        break;
+      case 'escanteio': // cobrança na área e cabeçada
+        S(() => stageCorner(side, Math.random() < 0.5, creator !== shooter ? creator : null), 1100);
+        S(() => { owner = null; ballEl.classList.add('long'); const p = { left: X(side, rnd(88, 92)), top: rnd(40, 60) }; fixed.set(shooter, p); setBall(p.left, p.top); }, 650);
+        S(() => { ballEl.classList.remove('long'); pulse(shooter); }, 150);
+        break;
+      case 'falta': // falta perto da área, barreira e cobrança direta
+        S(() => { owner = null; ball = { x: X(side, rnd(71, 78)), y: rnd(28, 72) }; stageFreeKick(side, shooter, null); pulse(shooter); }, 1500);
+        S(() => { fixed.set(shooter, { left: X(side, depthOf(side, ball.x) - 0.8), top: ball.y }); draw(); }, 350);
+        shotMs = 250;
+        break;
+      case 'rebote': // primeiro chute no goleiro, a sobra fica na área
+        S(recover, 380); S(relay(55)); S(relay(70)); S(carry(shooter, rnd(80, 84), rnd(34, 66)), 380);
+        S(() => { const g = gkOf(opp); const p = g ? spot(g) : { left: X(side, 97), top: 50 }; owner = null; ballEl.classList.add('fast'); setBall(p.left, p.top); }, 380);
+        S(() => { pulse(gkOf(opp)); ballEl.classList.remove('fast'); setBall(X(side, rnd(86, 91)), rnd(34, 66)); }, 420);
+        S(() => carry(shooter, depthOf(side, ball.x), ball.y)(), 220);
+        break;
+      default: // troca de passes até a área, tabela e finalização
+        S(recover, 380); S(relay(48)); S(relay(62));
+        S(carry(creator, rnd(70, 76), rnd(28, 72)), 420);
+        S(carry(shooter, rnd(82, 87), rnd(34, 66)), 360);
+    }
+    let t = 0;
+    for (const [fn, ms] of steps) { later(fn, t); t += ms; }
+    const tShot = t + shotMs;
     busy(tShot + 1500);
     later(() => { const [tx, ty] = target(); owner = null; ballEl.classList.add('fast'); setBall(tx, ty); }, tShot);
-    later(() => { ballEl.classList.remove('fast'); if (after) after(); }, tShot + 650);
+    later(() => { ballEl.classList.remove('fast'); fixed.clear(); if (after) after(); }, tShot + 600);
     return tShot;
   }
   const atGk = (side) => { const g = gkOf(side); const p = g ? spot(g) : { left: X(side, 4), top: 50 }; return [p.left, p.top]; };
@@ -988,7 +1205,7 @@ function makeLivePitch(el, m, sim) {
   // Pênalti: bola na marca, goleiro na linha, cobrador atrás da bola, o resto fora da área.
   // dir = time que ataca aquele gol (na disputa de pênaltis é sempre o mesmo gol).
   function stagePenalty(dir, kickSide, taker) {
-    clearLater(); fixed.clear();
+    clearLater(); fixed.clear(); queued = null;
     const keeperSide = other(kickSide);
     owner = null; poss = kickSide;
     ball = { x: X(dir, 89.5), y: 50 };
@@ -1040,36 +1257,40 @@ function makeLivePitch(el, m, sim) {
     later(() => { ballEl.classList.remove('fast'); if (result === 'save') pulse(g); }, 1750);
     later(() => { fixed.clear(); pen = null; if (after) after(); }, 2600);
   }
-  // Falta (cartão): a bola para onde estava, quem sofreu cobra dali.
-  function stageFoul(foulSide, fouler) {
-    clearLater(); busy(2600);
-    const kick = other(foulSide);
-    owner = null; poss = kick;
-    pulse(fouler);
-    const taker = nearest(outfield(kick), ball.x, ball.y);
-    if (taker) fixed.set(taker, { left: X(kick, depthOf(kick, ball.x) - 2.2), top: ball.y + 1 });
-    // barreira: até 3 do time que cometeu, entre a bola e o gol, quando é perto da área
-    if (depthOf(kick, ball.x) > 62) {
-      const goalX = X(kick, 100);
-      const wall = outfield(foulSide).filter((d) => d !== fouler).sort((a, b) => {
-        const pa = spot(a), pb = spot(b); return Math.hypot(pa.left - ball.x, pa.top - ball.y) - Math.hypot(pb.left - ball.x, pb.top - ball.y);
-      }).slice(0, 3);
-      const wx = ball.x + (goalX - ball.x) * 0.28, wy = ball.y + (50 - ball.y) * 0.28;
-      wall.forEach((d, i) => fixed.set(d, { left: wx, top: wy + (i - 1) * 3.2 }));
+
+  // bolas paradas que o motor narra (lateral, falta, escanteio)
+  function restart(e) {
+    if (halted || pen) return;
+    cap.textContent = `${clockOf(e)} ${evIcon(e)} ${e.text}`.slice(0, 140);
+    const side = e.side;
+    if (e.kind === 'lateral') { clearLater(); throwIn(side, poss === side ? ball.x : X(side, rnd(30, 70)), ball.y < 50 ? 0 : 100); }
+    else if (e.kind === 'escanteio') corner(side);
+    else if (e.kind === 'falta') {
+      clearLater(); busy(3000);
+      owner = null; ball = { x: X(side, e.at ?? rnd(30, 75)), y: rnd(15, 85) };
+      const foulSide = other(side);
+      const fouler = byName(foulSide, e.fouler);
+      const victim = byName(side, e.player);
+      fixed.clear();
+      if (fouler) fixed.set(fouler, { left: ball.x + (X(side, 0) < 50 ? 2 : -2), top: ball.y + 3 });
+      draw();
+      pulse(victim);
+      later(() => { const t = stageFreeKick(side, victim, fouler); later(() => takeFreeKick(side, t), 1500); }, 800);
     }
-    draw();
-    later(() => { fixed.clear(); if (taker) give(taker); }, 2300);
   }
 
   function event(e, animate) {
     // o que muda o estado acontece sempre; a animação só no lance mais recente
     if (e.type === 'sub') { const d = byName(e.side, e.out); if (d) { d.name = e.in; d.el.querySelector('span').textContent = e.in; if (animate) pulse(d); } }
-    if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { if (owner === d) owner = null; d.out = true; } }
-    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd' || e.type === 'kickoff' || e.type === 'second') { fixed.clear(); pen = null; }
+    if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { if (owner === d) owner = null; fixed.delete(d); d.out = true; } }
+    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd' || e.type === 'kickoff' || e.type === 'second') { fixed.clear(); pen = null; queued = null; }
     if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd') { clearLater(); halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); }
-    if (e.type === 'kickoff' || e.type === 'second') { halted = false; kickoff(e.type === 'kickoff' ? 'home' : 'away'); }
+    if (e.type === 'kickoff' || e.type === 'second') { halted = false; busyUntil = 0; kickoff(e.type === 'kickoff' ? 'home' : 'away'); }
     if (!animate) { draw(); return; }
-    cap.textContent = `${clockOf(e)} ${EV_ICON[e.type] || ''} ${e.text}`.slice(0, 140);
+    // bola parada no meio de uma jogada: espera a jogada terminar
+    if (e.type === 'restart') { if (isBusy() || pen) queued = e; else restart(e); return; }
+    queued = null;
+    cap.textContent = `${clockOf(e)} ${evIcon(e)} ${e.text}`.slice(0, 140);
     const side = e.side, opp = side ? other(side) : null;
     switch (e.type) {
       case 'goal':
@@ -1086,12 +1307,17 @@ function makeLivePitch(el, m, sim) {
           later(() => kickoff(opp), t + 2600);
         }
         break;
-      case 'save': shot(side, e, () => atGk(opp), () => { pulse(gkOf(opp)); restartFrom(opp); }); break;
-      case 'miss': case 'shot':
-        if (/bloque|trava/i.test(e.text)) shot(side, e, () => [X(side, rnd(82, 87)), rnd(35, 65)], () => give(nearest(outfield(opp), ball.x, ball.y)));
-        else shot(side, e, () => [X(side, rnd(99, 100)), Math.random() < 0.5 ? rnd(22, 38) : rnd(62, 78)], () => restartFrom(opp));
+      case 'save':
+        // defesa: o goleiro segura e repõe; se espalmou pra escanteio (narração antiga), vem o escanteio
+        shot(side, e, () => atGk(opp), () => { pulse(gkOf(opp)); if (!e.play && /escanteio/i.test(e.text)) corner(side); else restartFrom(opp); });
         break;
-      case 'woodwork': shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => give(nearest(outfield(opp), X(side, 88), 50))); break;
+      case 'miss': case 'shot': {
+        const blocked = e.blocked || (!e.play && /bloque|trava/i.test(e.text));
+        if (blocked) shot(side, e, () => [X(side, depthOf(side, ball.x) + rnd(3, 6)), clamp(ball.y + rnd(-6, 6), 10, 90)], () => loose(ball.x + (X(side, 0) < 50 ? -8 : 8), clamp(ball.y + rnd(-12, 12), 8, 92), opp));
+        else shot(side, e, () => [X(side, rnd(99, 100)), Math.random() < 0.5 ? rnd(22, 38) : rnd(62, 78)], () => goalKick(opp));
+        break;
+      }
+      case 'woodwork': shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => loose(X(side, rnd(86, 92)), rnd(30, 70), opp, 400)); break;
       case 'penalty': {
         busy(60000); // fica armado até a cobrança
         // o cobrador provável: o atacante mais avançado; a cobrança corrige se for outro
@@ -1135,8 +1361,8 @@ function makeLivePitch(el, m, sim) {
   return {
     event,
     setPlaying(v) { playing = v; },
-    setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; root.style.setProperty('--lp-t', `${0.9 / speed}s`); },
-    stop() { clearLater(); fixed.clear(); pen = null; halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); },
+    setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; root.style.setProperty('--lp-t', `${0.75 / speed}s`); },
+    stop() { clearLater(); fixed.clear(); pen = null; queued = null; halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); },
   };
 }
 
@@ -1186,13 +1412,14 @@ routes.jogo = async (id) => {
 
   const evHtml = (e) => {
     const side = e.side ? m[e.side] : null;
-    return `<li class="bc-ev ${e.important ? 'imp' : ''} ev-${e.type}"><span class="bc-min">${clockOf(e)}</span><span class="bc-ic">${EV_ICON[e.type] || '·'}</span>
-      <div style="flex:1">${side && e.type !== 'info' ? `<span class="small muted">${esc(side.short || side.name)} · </span>` : ''}${esc(e.text)}</div></li>`;
+    return `<li class="bc-ev ${e.important ? 'imp' : ''} ev-${e.type}"><span class="bc-min">${clockOf(e)}</span><span class="bc-ic">${evIcon(e)}</span>
+      <div style="flex:1">${side && e.type !== 'info' && e.type !== 'restart' ? `<span class="small muted">${esc(side.short || side.name)} · </span>` : ''}${esc(e.text)}</div></li>`;
   };
   const showUpTo = (n) => {
     const evs = st.events;
     const from = st.idx;
-    while (st.idx < n && st.idx < evs.length) { feed.insertAdjacentHTML('afterbegin', evHtml(evs[st.idx])); st.idx++; }
+    // lateral só aparece no campo; o resto vai pro lance a lance
+    while (st.idx < n && st.idx < evs.length) { if (!evs[st.idx].quiet) feed.insertAdjacentHTML('afterbegin', evHtml(evs[st.idx])); st.idx++; }
     // campo: aplica tudo que saiu (substituições, expulsões) e anima só o lance mais recente
     for (let k = from; k < st.idx; k++) { try { pitch.event(evs[k], k === st.idx - 1); } catch (err) { console.error('campo', err); } }
     const lastE = evs[st.idx - 1];
