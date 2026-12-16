@@ -775,6 +775,8 @@ let watchTimer = null;
 function stopWatch() { if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; } }
 window.addEventListener('hashchange', stopWatch);
 
+// pausa do lance no relógio (se o engine.js em cache for antigo, não quebra)
+const holdOf = (e, sp) => (typeof LREngine.holdAfter === 'function' ? LREngine.holdAfter(e, sp) : 0);
 const EV_ICON = { goal: '⚽', red: '🟥', yellow: '🟨', injury: '🤕', sub: '🔁', save: '🧤', penSave: '🧤', woodwork: '🥅', miss: '😱', penalty: '⚠️', penMiss: '❌',
   half: '⏸', end: '🏁', kickoff: '▶', second: '▶', added: '⏱', shootGoal: '✅', shootMiss: '❌', shootoutStart: '🎯', shootoutEnd: '🏆', shot: '👟', info: '·' };
 const clockOf = (e) => (e.min === 120 ? 'Pên.' : e.add ? `${e.min}+${e.add}'` : `${e.min}'`);
@@ -847,12 +849,14 @@ function makeLivePitch(el, m, sim) {
     return { left: X(d.side, depth), top: clamp(top, 5, 95) };
   }
   function draw() {
+    const W = root.clientWidth, H = root.clientHeight;
+    const at = (x, y) => `translate3d(${(x * W) / 100}px, ${(y * H) / 100}px, 0) translate(-50%, -50%)`;
     for (const d of all()) {
       const p = spot(d);
-      d.el.style.left = p.left + '%'; d.el.style.top = p.top + '%';
+      d.el.style.transform = at(p.left, p.top);
       d.el.classList.toggle('out', d.out);
     }
-    ballEl.style.left = ball.x + '%'; ballEl.style.top = ball.y + '%';
+    ballEl.style.transform = at(ball.x, ball.y);
   }
   const setBall = (x, y, o = null) => { ball = { x: clamp(x, 0.5, 99.5), y: clamp(y, 2, 98) }; owner = o; draw(); };
   const give = (d) => { if (!d) return; owner = null; const p = spot(d); owner = d; poss = d.side; ball = { x: p.left, y: p.top }; draw(); };
@@ -1086,6 +1090,11 @@ function makeLivePitch(el, m, sim) {
     }
   }
   draw();
+  // ao redimensionar, reposiciona sem animar
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => { root.classList.add('noanim'); draw(); requestAnimationFrame(() => root.classList.remove('noanim')); });
+    ro.observe(root);
+  }
   return {
     event,
     setPlaying(v) { playing = v; },
@@ -1148,7 +1157,7 @@ routes.jogo = async (id) => {
     const from = st.idx;
     while (st.idx < n && st.idx < evs.length) { feed.insertAdjacentHTML('afterbegin', evHtml(evs[st.idx])); st.idx++; }
     // campo: aplica tudo que saiu (substituições, expulsões) e anima só o lance mais recente
-    for (let k = from; k < st.idx; k++) pitch.event(evs[k], k === st.idx - 1);
+    for (let k = from; k < st.idx; k++) { try { pitch.event(evs[k], k === st.idx - 1); } catch (err) { console.error('campo', err); } }
     const lastE = evs[st.idx - 1];
     if (lastE) {
       $('bcScore').textContent = `${lastE.score[0]} – ${lastE.score[1]}`;
@@ -1187,7 +1196,7 @@ routes.jogo = async (id) => {
       const lastI = st.idx - 1; const lastE = st.events[lastI];
       if (elapsed < 0) setClock(`Começa em ${Math.ceil(-elapsed / 1000)}s`);
       else if (lastE) {
-        const extra = Math.floor(Math.max(0, elapsed - (base.offsets[lastI] || 0) - LREngine.holdAfter(lastE, 'normal')) / perMin);
+        const extra = Math.floor(Math.max(0, elapsed - (base.offsets[lastI] || 0) - holdOf(lastE, 'normal')) / perMin);
         const halfCap = lastE.min < 45 ? 45 : 90;
         const mm = lastE.type === 'half' ? 'Intervalo' : lastE.type === 'end' ? 'Fim de jogo' : lastE.min >= 120 ? 'Pênaltis'
           : lastE.add ? `${lastE.min}+${Math.min(lastE.add + extra, 9)}'` : `${Math.min(lastE.min + extra, halfCap)}'`;
@@ -1206,7 +1215,7 @@ routes.jogo = async (id) => {
       } catch { watchTimer = setTimeout(poll, 3000); }
     };
     showUpTo(st.events.length);
-    const clockLoop = () => { if (location.hash.startsWith(`#/jogo/${id}`) && !st.done) { tick(); setTimeout(clockLoop, 250); } };
+    const clockLoop = () => { if (location.hash.startsWith(`#/jogo/${id}`) && !st.done) { try { tick(); } catch (err) { console.error('relógio', err); } setTimeout(clockLoop, 250); } };
     clockLoop();
     watchTimer = setTimeout(poll, Math.min(3000, Math.max(400, first.next_in ?? 2000)));
     return;
@@ -1218,6 +1227,10 @@ routes.jogo = async (id) => {
   const markSpeed = () => { pitch.setSpeed(st.speed); document.querySelectorAll('[data-speed]').forEach((b) => b.classList.toggle('primary', b.dataset.speed === st.speed)); };
   const loop = () => {
     if (!location.hash.startsWith(`#/jogo/${id}`)) return;
+    try { loopBody(); } catch (err) { console.error('transmissão', err); }
+    if (!st.done && watchTimer !== false) watchTimer = setTimeout(loop, 60);
+  };
+  const loopBody = () => {
     const now = Date.now();
     const dt = now - st.last; st.last = now;
     if (st.playing && !st.done) {
@@ -1227,15 +1240,14 @@ routes.jogo = async (id) => {
       const lastE = st.events[st.idx - 1];
       if (lastE) {
         const perMin = LREngine.SPEEDS[st.speed].perMin;
-        const extra = Math.floor(Math.max(0, st.t - offsets[st.idx - 1] - LREngine.holdAfter(lastE, st.speed)) / perMin);
+        const extra = Math.floor(Math.max(0, st.t - offsets[st.idx - 1] - holdOf(lastE, st.speed)) / perMin);
         const next = st.events[st.idx];
         const cap = next ? (next.add ? next.min : next.min) : lastE.min;
         setClock(lastE.type === 'half' ? 'Intervalo' : lastE.min >= 120 ? 'Pênaltis' : lastE.add ? `${lastE.min}+${lastE.add}'` : `${Math.min(lastE.min + extra, Math.max(cap, lastE.min))}'`);
       }
       $('bcBar').style.width = `${Math.min(100, (st.t / total()) * 100)}%`;
-      if (st.idx >= st.events.length && st.t >= total()) { finish(); return; }
+      if (st.idx >= st.events.length && st.t >= total()) { finish(); }
     }
-    watchTimer = setTimeout(loop, 60);
   };
   document.querySelectorAll('[data-speed]').forEach((b) => b.onclick = () => {
     if (st.done) { // recomeçar
