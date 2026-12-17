@@ -291,6 +291,7 @@ function autoHeadline(sim, h, a) {
   return `${W.name} vence o ${L.name}.${mvp}`;
 }
 
+const LIVE_DELAY = 3000;
 async function simulateMatch(matchId, live, liveStart) {
   return db.transaction(async () => {
     // trava a partida: dois cliques em "simular" não geram dois resultados
@@ -331,7 +332,9 @@ async function simulateMatch(matchId, live, liveStart) {
     const headline = autoHeadline(sim, h, a);
     const start = live ? (liveStart || Date.now() + 5000) : null;
     const sched = Engine.schedule(sim.events, 'normal');
-    const end = live ? start + sched[sched.length - 1] + 4000 : null;
+    // + LIVE_DELAY: a tela de quem assiste anda 3 s atrás do servidor (pro campo preparar a jogada),
+    // então o placar só aparece nas listas quando a transmissão acabou pra todo mundo
+    const end = live ? start + sched[sched.length - 1] + 4000 + LIVE_DELAY : null;
     await db.prepare(`UPDATE matches SET home_goals = ?, away_goals = ?, played = 1, events = ?, headline = ?, sim = ?, seed = ?, live_start = ?, live_end = ?, news_done = ? WHERE id = ?`)
       .run(sim.score.home, sim.score.away, Engine.eventsText(sim) || null, headline, JSON.stringify(sim), seed, start, end, live && !friendly ? 0 : 1, m.id);
     if (!live && !friendly) await addNews('resultado', `${h.emoji} ${h.name} ${sim.score.home} x ${sim.score.away} ${a.name} ${a.emoji} — ${headline}`);

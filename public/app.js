@@ -961,6 +961,8 @@ function makeLivePitch(el, m, sim) {
   let halted = true, playing = true, speed = 1, busyUntil = 0, timers = [];
   // fila de lances: um lance só começa quando a jogada anterior termina (nada de bola pulando de um lance pro outro)
   let lockUntil = 0, stopped = false;
+  // quem vai atacar no próximo lance (o campo já sabe uns segundos antes): o jogo corrido vai pendendo pra ele
+  let lean = null;
   const q = [];
   // o lance aparece no placar e no lance a lance só quando acontece no campo (o gol, quando a bola entra)
   let pendingReveal = null;
@@ -1165,12 +1167,45 @@ function makeLivePitch(el, m, sim) {
     later(() => takeFreeKick(kick, t), 2300);
   }
 
+  // Antes de uma bola parada que acontece longe de onde a bola está (pênalti, falta no ataque, escanteio),
+  // o time que ataca leva a bola até lá em toques curtos: nada de pênalti com a bola no outro campo.
+  // Devolve quanto tempo (ms) a chegada leva.
+  function approach(side, depth, y, who) {
+    const bd = depthOf(side, ball.x);
+    if (bd >= depth - 12 && Math.abs(ball.y - y) < 30) return 0;
+    const carrier = who && !who.out ? who : nearest(outfield(side), X(side, depth), y);
+    if (!carrier) return 0;
+    const steps = [];
+    if (poss !== side || !owner || owner.side !== side) steps.push(() => give(nearest(outfield(side), ball.x, ball.y)));
+    // do campo de defesa: um passe pro meio primeiro
+    if (bd < 45) steps.push(() => { const mid = outfield(side).filter((d) => d !== carrier).sort((a, b) => Math.abs(depthOf(side, spot(a).left) - 55) - Math.abs(depthOf(side, spot(b).left) - 55))[0]; if (mid) give(mid); });
+    steps.push(() => { pulse(carrier); setBall(X(side, Math.max(depthOf(side, ball.x) + 4, depth - 14)), clamp(y + rnd(-12, 12), 8, 92), carrier); });
+    steps.push(() => setBall(X(side, depth), y, carrier));
+    steps.forEach((fn, i) => later(fn, i * 520));
+    return steps.length * 520;
+  }
+
   // um passo de jogo corrido
   function step() {
     if (halted || !playing || isBusy() || fixed.size) return;
     for (const d of all()) d.wob = clamp(d.wob * 0.7 + rnd(-1.2, 1.2), -2.5, 2.5);
     if (!poss || !owner || owner.out) { give(nearest(outfield(poss || 'home'), ball.x, ball.y)); return; }
     const side = poss, opp = other(side), bd = depthOf(side, ball.x), here = spot(owner);
+    // o próximo lance é do outro time: ele aperta e recupera a bola
+    if (lean && lean !== side && !owner.gk) {
+      if (Math.random() < 0.55) { const t = [...press.keys()][0] || nearest(outfield(lean), ball.x, ball.y); pulse(t); give(t); }
+      else setBall(X(side, bd + rnd(-4, 3)), clamp(here.top + rnd(-6, 6), 6, 94), owner);
+      return;
+    }
+    // o próximo lance é nosso: o time vai subindo, sem perder a bola, até perto da área
+    if (lean === side && !owner.gk) {
+      if (bd > 78) { const m2 = nearest(outfield(side).filter((d) => d !== owner && depthOf(side, spot(d).left) > 60), here.left, here.top); if (m2 && Math.random() < 0.5) give(m2); return; }
+      if (Math.random() < 0.45) { setBall(X(side, bd + rnd(6, 11)), clamp(here.top + rnd(-8, 8), 8, 92), owner); return; }
+      const fwd = outfield(side).filter((d) => d !== owner && depthOf(side, spot(d).left) > bd + 3)
+        .sort((a, b) => dist(a, here.left, here.top) - dist(b, here.left, here.top))[0];
+      if (fwd) give(fwd); else setBall(X(side, bd + rnd(5, 9)), here.top, owner);
+      return;
+    }
     // de vez em quando um atacante dá a corrida nas costas da zaga
     if (Math.random() < 0.3) {
       outfield(side).forEach((d) => { d.run = false; });
@@ -1380,19 +1415,31 @@ function makeLivePitch(el, m, sim) {
     if (halted || pen) return;
     cap.textContent = `${clockOf(e)} ${evIcon(e)} ${e.text}`.slice(0, 140);
     const side = e.side;
-    if (e.kind === 'lateral') { clearLater(); throwIn(side, poss === side ? ball.x : X(side, rnd(30, 70)), ball.y < 50 ? 0 : 100); }
-    else if (e.kind === 'escanteio') corner(side);
+    if (e.kind === 'lateral') { clearLater(); throwIn(side, ball.x, ball.y < 50 ? 0 : 100); }
+    else if (e.kind === 'escanteio') {
+      // escanteio só depois de a bola chegar lá no ataque
+      clearLater();
+      const t = approach(side, 88, ball.y < 50 ? 25 : 75);
+      busy(t + 4300);
+      if (t) later(() => corner(side), t); else corner(side);
+      return t;
+    }
     else if (e.kind === 'falta') {
-      clearLater(); busy(3000);
-      owner = null; place(X(side, e.at ?? rnd(30, 75)), rnd(15, 85));
+      clearLater(); fixed.clear();
       const foulSide = other(side);
       const fouler = byName(foulSide, e.fouler);
       const victim = byName(side, e.player);
-      fixed.clear();
-      if (fouler) fixed.set(fouler, { left: ball.x + (X(side, 0) < 50 ? 2 : -2), top: ball.y + 3 });
-      draw();
-      pulse(victim);
-      later(() => { const t = stageFreeKick(side, victim, fouler); later(() => takeFreeKick(side, t), 1500); }, 800);
+      const fy = clamp(ball.y + rnd(-15, 15), 15, 85);
+      const t = approach(side, e.at ?? clamp(depthOf(side, ball.x), 30, 75), fy, victim);
+      busy(t + 3000);
+      later(() => {
+        owner = null;
+        if (fouler) fixed.set(fouler, { left: ball.x + (X(side, 0) < 50 ? 2 : -2), top: ball.y + 3 });
+        draw();
+        pulse(victim);
+        later(() => { const k = stageFreeKick(side, victim, fouler); later(() => takeFreeKick(side, k), 1500); }, 800);
+      }, t);
+      return t;
     }
   }
 
@@ -1405,7 +1452,7 @@ function makeLivePitch(el, m, sim) {
     if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd') { clearLater(); halted = true; poss = null; owner = null; place(50, 50); draw(); }
     if (e.type === 'kickoff' || e.type === 'second') { halted = false; busyUntil = 0; kickoff(e.type === 'kickoff' ? 'home' : 'away'); }
     if (!animate) { draw(); reveal(); return; }
-    if (e.type === 'restart') { restart(e); reveal(); return; }
+    if (e.type === 'restart') { const t = restart(e) || 0; if (t) holdReveal(reveal, t); else reveal(); return; }
     cap.textContent = `${clockOf(e)} ${evIcon(e)} ${e.text}`.slice(0, 140);
     const side = e.side, opp = side ? other(side) : null;
     switch (e.type) {
@@ -1435,11 +1482,23 @@ function makeLivePitch(el, m, sim) {
       }
       case 'woodwork': lock(shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => loose(X(side, rnd(86, 92)), rnd(30, 70), opp, 400)) + 700); break;
       case 'penalty': {
-        busy(60000); // fica armado até a cobrança
-        // o cobrador provável: o atacante mais avançado; a cobrança corrige se for outro
-        const taker = outfield(side).sort((a, b) => b.base - a.base)[0];
-        stagePenalty(side, side, taker);
-        pulse(byName(opp, e.text)); pulse(byName(side, e.text));
+        clearLater(); fixed.clear();
+        const fouler = byName(opp, e.text), victim = byName(side, e.text);
+        // a jogada chega na área, o defensor derruba e só então a bola vai pra marca
+        const t = approach(side, rnd(85, 89), rnd(36, 64), victim);
+        lock(t + 1100);
+        later(() => {
+          const v = victim && !victim.out ? victim : owner;
+          if (fouler && !fouler.out) fixed.set(fouler, { left: ball.x + (X(side, 0) < 50 ? 1.5 : -1.5), top: ball.y + 2.5 });
+          pulse(fouler); pulse(v); showFlash('PÊNALTI!', 1100); draw();
+        }, t);
+        holdReveal(reveal, t); // o "PÊNALTI!" entra no lance a lance quando o defensor derruba
+        later(() => {
+          busy(60000); // fica armado até a cobrança
+          // o cobrador provável: o atacante mais avançado; a cobrança corrige se for outro
+          stagePenalty(side, side, outfield(side).sort((a, b) => b.base - a.base)[0]);
+        }, t + 1100);
+        busy(t + 1100);
         break;
       }
       case 'penMiss': case 'penSave': {
@@ -1484,6 +1543,13 @@ function makeLivePitch(el, m, sim) {
       try { run(it.e, it.animate, it.reveal); } catch (err) { console.error('campo', err); it.reveal(); }
     }
   }
+  // lances em que um time ataca (o campo vai preparando a jogada dele)
+  function attackerOf(e) {
+    if (!e || !e.side || e.own) return null;
+    if (['goal', 'save', 'miss', 'shot', 'woodwork', 'penalty'].includes(e.type)) return e.side;
+    if (e.type === 'restart' && (e.kind === 'falta' || e.kind === 'escanteio')) return e.side;
+    return null;
+  }
   function event(e, animate, onShow) {
     const reveal = once(onShow || (() => {}));
     if (stopped) { try { run(e, false, reveal); } catch (err) { console.error('campo', err); reveal(); } return; }
@@ -1511,6 +1577,8 @@ function makeLivePitch(el, m, sim) {
   return {
     event,
     setPlaying(v) { playing = v; },
+    // próximo lance que ainda vai aparecer (ou null): o jogo corrido já vai pendendo pro time que ataca
+    preview(e) { lean = attackerOf(e); },
     setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; root.style.setProperty('--lp-t', `${0.75 / speed}s`); },
     // fim (ou "direto pro resultado"): mostra na hora tudo que estava na fila, na ordem
     stop() {
@@ -1666,8 +1734,18 @@ routes.jogo = async (id) => {
     $('bcStatus').innerHTML = '<span class="tag bad live-tag">🔴 AO VIVO</span>';
     const perMin = LREngine.SPEEDS.normal.perMin;
     let base = { elapsed: first.live.elapsed, at: Date.now(), offsets: first.sim.offsets };
+    // a tela anda 3 s atrás do servidor: o lance já chegou, mas só aparece depois,
+    // e nesse meio tempo o campo prepara a jogada (todo mundo vê com o mesmo atraso)
+    const DELAY = 3000;
+    const advance = (elapsed) => {
+      let n = st.idx;
+      while (n < st.events.length && (base.offsets[n] ?? Infinity) <= elapsed) n++;
+      showUpTo(n);
+      pitch.preview(st.events[st.idx] || null);
+    };
     const tick = () => {
-      const elapsed = base.elapsed + (Date.now() - base.at);
+      const elapsed = base.elapsed + (Date.now() - base.at) - DELAY;
+      advance(elapsed);
       const lastI = st.idx - 1; const lastE = st.events[lastI];
       if (elapsed < 0) setClock(`Começa em ${Math.ceil(-elapsed / 1000)}s`);
       else if (lastE) {
@@ -1677,7 +1755,7 @@ routes.jogo = async (id) => {
           : lastE.add ? `${lastE.min}+${Math.min(lastE.add + extra, 9)}'` : `${Math.min(lastE.min + extra, halfCap)}'`;
         setClock(mm);
       }
-      const total = first.live.end - first.live.start;
+      const total = first.live.end - first.live.start - DELAY;
       $('bcBar').style.width = `${Math.min(100, Math.max(0, (elapsed / total) * 100))}%`;
     };
     const poll = async () => {
@@ -1685,14 +1763,14 @@ routes.jogo = async (id) => {
         const d = await api(`/api/matches/${id}/watch`);
         if (!d.live) { st.sim = d.sim; st.events = d.sim.events; finish(); return; }
         st.events = d.sim.events; base = { elapsed: d.live.elapsed, at: Date.now(), offsets: d.sim.offsets };
-        showUpTo(st.events.length);
-        watchTimer = setTimeout(poll, Math.min(3000, Math.max(400, d.next_in ?? 2000)));
+        // busca logo que o próximo lance sai no servidor, pra ele chegar antes de aparecer na tela
+        watchTimer = setTimeout(poll, Math.min(1500, Math.max(400, d.next_in ?? 1500)));
       } catch { watchTimer = setTimeout(poll, 3000); }
     };
-    showUpTo(st.events.length);
+    advance(base.elapsed - DELAY);
     const clockLoop = () => { if (location.hash.startsWith(`#/jogo/${id}`) && !st.done) { try { tick(); } catch (err) { console.error('relógio', err); } setTimeout(clockLoop, 250); } };
     clockLoop();
-    watchTimer = setTimeout(poll, Math.min(3000, Math.max(400, first.next_in ?? 2000)));
+    watchTimer = setTimeout(poll, Math.min(1500, Math.max(400, first.next_in ?? 1500)));
     return;
   }
 
@@ -1712,6 +1790,9 @@ routes.jogo = async (id) => {
       st.t += dt;
       let n = st.idx; while (n < offsets.length && offsets[n] <= st.t) n++;
       showUpTo(n);
+      // o campo fica sabendo do próximo lance ~2,5 s antes, pra jogada não surgir do nada
+      const nx = st.events[st.idx];
+      pitch.preview(nx && offsets[st.idx] - st.t < 2500 ? nx : null);
       const lastE = st.events[st.idx - 1];
       if (lastE) {
         const perMin = LREngine.SPEEDS[st.speed].perMin;

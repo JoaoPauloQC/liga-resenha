@@ -52,6 +52,8 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
   - Transmissão (`#/jogo/ID`): Normal (1 min = 1 s), Rápido (3 min = 1 s) ou Direto pro resultado, pausando nos lances importantes.
     Com **ao vivo** marcado, todos assistem juntos e o placar só aparece (e conta na tabela) depois do apito final.
     O campo mostra um lance de cada vez: o placar e o lance a lance só mudam quando a bola entra. A aba *⭐ Melhor jogador* mostra o craque do jogo com foto.
+    O campo fica sabendo do próximo lance uns segundos antes e já vai puxando o jogo pro time que vai atacar (pênalti, falta e escanteio só depois de a bola chegar lá).
+    No ao vivo isso funciona porque a tela anda 3 s atrás do servidor (todo mundo com o mesmo atraso); o placar só aparece nas listas depois desses 3 s.
   - Jogadas no estilo Haxball: cada finalização tem um tipo (tabela, ponta e cruzamento, contra-ataque, chute de fora,
     jogada individual, lançamento, escanteio, falta direta, rebote) que muda a narração e a animação no campo. O motor também
     narra laterais, faltas e escanteios. Tudo isso sai de uma sequência aleatória separada: o resultado e a calibragem não mudam.
