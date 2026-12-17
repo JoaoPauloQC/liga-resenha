@@ -1124,13 +1124,14 @@ app.post('/api/admin/results/import', wrap(async (req) => {
 app.get('/api/stats', wrap(async (req) => {
   const season = str(req.query.season, 10) || await getSetting('season');
   const [ms, players, teams] = await Promise.all([
-    db.prepare("SELECT home_id, away_id, events FROM matches WHERE season = ? AND stage <> 'amistoso' AND played = 1 AND events IS NOT NULL AND (live_end IS NULL OR live_end <= ?)").all(season, Date.now()),
-    db.prepare('SELECT p.name, p.team_id FROM players p').all(),
+    db.prepare("SELECT home_id, away_id, events, sim FROM matches WHERE season = ? AND stage <> 'amistoso' AND played = 1 AND (events IS NOT NULL OR sim IS NOT NULL) AND (live_end IS NULL OR live_end <= ?)").all(season, Date.now()),
+    db.prepare('SELECT p.id, p.name, p.team_id, p.image_url FROM players p').all(),
     teamMap(),
   ]);
   const playerTeam = new Map(players.map((p) => [norm(p.name), p.team_id]));
   const acc = new Map();
   for (const m of ms) {
+    if (!m.events) continue;
     for (const e of parseEvents(m.events)) {
       if (e.own) continue;
       const k = norm(e.name);
@@ -1152,9 +1153,43 @@ app.get('/api/stats', wrap(async (req) => {
     }
     return { name: r.name, gols: r.gols, pen: r.pen, vermelhos: r.vermelhos, amarelos: r.amarelos, lesoes: r.lesoes, team: teamSummary(teamId ? teams.get(teamId) : null) };
   });
+  // o resto sai das simulações guardadas: assistências, notas, craque do jogo, defesas e jogos sem sofrer gol
+  const byId = new Map(players.map((p) => [p.id, p]));
+  const sp = new Map();
+  for (const m of ms) {
+    const sim = m.sim ? json(m.sim, null) : null;
+    if (!sim?.lineups) continue;
+    for (const side of ['home', 'away']) {
+      const teamId = side === 'home' ? m.home_id : m.away_id;
+      const conceded = sim.score?.[side === 'home' ? 'away' : 'home'] ?? 0;
+      for (const p of sim.lineups[side] || []) {
+        const k = typeof p.id === 'number' ? `#${p.id}` : `${side}:${norm(p.name)}`;
+        if (!sp.has(k)) sp.set(k, { id: typeof p.id === 'number' ? p.id : null, name: p.name, teamId, jogos: 0, notas: 0, gols: 0, assist: 0, motm: 0, defesas: 0, semSofrer: 0, gol: false });
+        const r = sp.get(k);
+        r.teamId = teamId; r.jogos++; r.notas += p.rating || 0; r.gols += p.goals || 0; r.assist += p.assists || 0; r.defesas += p.saves || 0;
+        // goleiro que jogou o jogo todo e não levou gol
+        if (p.slot === 'GOL') { r.gol = true; if (conceded === 0 && p.starter !== false && p.subOff == null && p.red == null) r.semSofrer++; }
+        if (sim.mvp && ((sim.mvp.id != null && sim.mvp.id === p.id) || (sim.mvp.id == null && sim.mvp.side === side && sim.mvp.name === p.name))) r.motm++;
+      }
+    }
+  }
+  const view = (r) => {
+    const cur = r.id != null ? byId.get(r.id) : null;
+    return { name: cur?.name || r.name, image_url: cur?.image_url || null, jogos: r.jogos, gols: r.gols, assist: r.assist, motm: r.motm, defesas: r.defesas, semSofrer: r.semSofrer,
+      nota: r.jogos ? Math.round((r.notas / r.jogos) * 100) / 100 : null, team: teamSummary(teams.get(cur?.team_id ?? r.teamId) || null) };
+  };
+  const all = [...sp.values()];
+  const maxJogos = all.reduce((a, r) => Math.max(a, r.jogos), 0);
+  const minJogos = Math.max(1, Math.ceil(maxJogos * 0.4)); // média só de quem jogou um bom tanto
+  const byName = (a, b) => a.name.localeCompare(b.name);
   return {
     artilheiros: rows.filter((r) => r.gols).sort((a, b) => b.gols - a.gols || a.name.localeCompare(b.name)).slice(0, 20),
     expulsos: rows.filter((r) => r.vermelhos).sort((a, b) => b.vermelhos - a.vermelhos).slice(0, 10),
+    assistencias: all.filter((r) => r.assist).sort((a, b) => b.assist - a.assist || b.gols - a.gols || byName(a, b)).slice(0, 20).map(view),
+    melhores: all.filter((r) => r.jogos >= minJogos).sort((a, b) => b.notas / b.jogos - a.notas / a.jogos || byName(a, b)).slice(0, 20).map(view),
+    craques: all.filter((r) => r.motm).sort((a, b) => b.motm - a.motm || b.notas / b.jogos - a.notas / a.jogos).slice(0, 20).map(view),
+    paredoes: all.filter((r) => r.gol && (r.semSofrer || r.defesas)).sort((a, b) => b.semSofrer - a.semSofrer || b.defesas - a.defesas).slice(0, 15).map(view),
+    min_jogos: minJogos,
   };
 }));
 
@@ -1197,15 +1232,21 @@ app.post('/api/admin/matches/:id/unsimulate', wrap(async (req) => {
 // Transmissão: durante o ao vivo só manda os lances que já "aconteceram".
 app.get('/api/matches/:id/watch', wrap(async (req) => {
   await flushLiveNews();
+  await kickoffFriendlies();
   const m = await db.prepare('SELECT * FROM matches WHERE id = ?').get(int(req.params.id));
   if (!m) fail(404, 'Partida não encontrada.');
   const base = matchOut({ ...m, has_sim: !!m.sim }, null, await teamMap());
   delete base.sim;
   const sim = m.sim ? json(m.sim, null) : null;
-  if (!sim) return { match: base, sim: null };
+  if (!sim) return { match: base, sim: null, now: Date.now() };
   const now = Date.now();
   const live = !!(m.live_end && m.live_end > now);
-  if (!live) return { match: { ...base, home_goals: m.home_goals, away_goals: m.away_goals, played: 1, headline: m.headline }, sim: { ...sim, prevAvail: undefined }, live: null, now };
+  if (!live) {
+    // fotos de quem jogou (aba do melhor jogador)
+    const ids = ['home', 'away'].flatMap((k) => (sim.lineups?.[k] || []).map((p) => p.id)).filter((x) => typeof x === 'number');
+    const photos = ids.length ? Object.fromEntries((await db.prepare('SELECT id, image_url FROM players WHERE id = ANY(?::int[]) AND image_url IS NOT NULL').all(ids)).map((p) => [p.id, p.image_url])) : {};
+    return { match: { ...base, home_goals: m.home_goals, away_goals: m.away_goals, played: 1, headline: m.headline }, sim: { ...sim, prevAvail: undefined }, live: null, now, photos };
+  }
   const sched = Engine.schedule(sim.events, 'normal');
   const elapsed = now - m.live_start;
   const visible = sim.events.filter((_, i) => sched[i] <= elapsed);
@@ -1304,7 +1345,20 @@ async function currentRound(season) {
 }
 
 // ----- Amistosos: qualquer dono testa o motor sem mexer na liga -----
+// Amistoso agendado (até 5 min): o jogo só é simulado na hora marcada, com a escalação salva naquele momento.
+// Sem servidor rodando o tempo todo, quem abrir a lista ou a partida depois do horário dá o pontapé.
+async function kickoffFriendlies() {
+  const due = await db.prepare("SELECT id, live_start FROM matches WHERE stage = 'amistoso' AND played = 0 AND live_start IS NOT NULL AND live_start <= ?").all(Date.now());
+  for (const m of due) {
+    try { await simulateMatch(m.id, true, Number(m.live_start)); } catch (e) {
+      if (e.status === 400 && /já tem resultado/.test(e.message)) continue; // outra requisição chegou antes
+      await db.prepare('DELETE FROM matches WHERE id = ? AND played = 0').run(m.id); // elenco ficou insuficiente: cancela
+    }
+  }
+}
+
 app.get('/api/friendlies', wrap(async (req) => {
+  await kickoffFriendlies();
   const rows = await db.prepare(`SELECT ${MATCH_COLS}, created_by FROM matches WHERE stage = 'amistoso' ORDER BY id DESC LIMIT 40`).all();
   const out = await matchesOut(rows, req.user);
   return out.map((m, i) => ({ ...m, mine: !!req.user && (req.user.is_admin || rows[i].created_by === req.user.id) }));
@@ -1318,6 +1372,16 @@ app.post('/api/friendlies', wrap(async (req) => {
   if (!req.user.is_admin) {
     const recent = await db.prepare("SELECT COUNT(*) c FROM matches WHERE stage = 'amistoso' AND created_by = ? AND created_at > to_char(now() AT TIME ZONE 'UTC' - interval '1 hour', 'YYYY-MM-DD HH24:MI:SS')").get(req.user.id);
     if (recent.c >= 20) fail(429, 'Calma! Máximo de 20 amistosos por hora.');
+  }
+  const startIn = Math.max(0, Math.min(5, int(req.body.start_in, 0) || 0)); // minutos
+  if (startIn) {
+    // agendado: confere já se os elencos dão jogo, mas só simula na hora (dá tempo de mexer na escalação)
+    const [hs, as] = [await buildSquad(home), await buildSquad(away)];
+    if (hs.players.length < 7 || as.players.length < 7) fail(400, `Elenco insuficiente: ${hs.players.length < 7 ? hs.name : as.name} precisa de pelo menos 7 jogadores disponíveis.`);
+    const start = Date.now() + startIn * 60000;
+    const r = await db.prepare("INSERT INTO matches (season, stage, round, home_id, away_id, created_by, live_start) VALUES (?, 'amistoso', NULL, ?, ?, ?, ?)")
+      .run(await getSetting('season'), home, away, req.user.id, start);
+    return { id: r.lastInsertRowid, scheduled: start };
   }
   const r = await db.prepare("INSERT INTO matches (season, stage, round, home_id, away_id, created_by) VALUES (?, 'amistoso', NULL, ?, ?, ?)")
     .run(await getSetting('season'), home, away, req.user.id);

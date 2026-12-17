@@ -309,7 +309,7 @@ function matchRow(m) {
   const played = m.played;
   return `<div class="match">
     <div class="home">${teamChip(m.home)}</div>
-    ${m.live ? `<a class="score pending live-tag" href="#/jogo/${m.id}">🔴 AO VIVO</a>` : m.has_sim && played ? `<a class="score" href="#/jogo/${m.id}" title="Assistir">${m.home_goals} – ${m.away_goals}</a>` : `<div class="score ${played ? '' : 'pending'}">${played ? `${m.home_goals} – ${m.away_goals}` : (m.stage === 'liga' && m.round ? `R${m.round}` : esc(STAGES[m.stage]))}</div>`}
+    ${m.live ? `<a class="score pending live-tag" href="#/jogo/${m.id}">🔴 AO VIVO</a>` : !played && m.live_start ? `<a class="score pending" href="#/jogo/${m.id}" title="Agendado">⏰ ${new Date(Number(m.live_start)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</a>` : m.has_sim && played ? `<a class="score" href="#/jogo/${m.id}" title="Assistir">${m.home_goals} – ${m.away_goals}</a>` : `<div class="score ${played ? '' : 'pending'}">${played ? `${m.home_goals} – ${m.away_goals}` : (m.stage === 'liga' && m.round ? `R${m.round}` : esc(STAGES[m.stage]))}</div>`}
     <div>${teamChip(m.away)}</div>
     ${m.headline || m.events ? `<div class="events">${m.headline ? `<b style="color:var(--text)">${esc(m.headline)}</b>\n` : ''}${esc(m.events || '')}</div>` : ''}
   </div>`;
@@ -958,13 +958,23 @@ function makeLivePitch(el, m, sim) {
   // bola parada: posições travadas (pênalti, falta, escanteio, lateral) e a cobrança armada
   const fixed = new Map();
   let pen = null; // { side, taker } enquanto o pênalti não foi batido
-  let queued = null; // bola parada que chegou no meio de uma jogada: roda quando ela acabar
   let halted = true, playing = true, speed = 1, busyUntil = 0, timers = [];
+  // fila de lances: um lance só começa quando a jogada anterior termina (nada de bola pulando de um lance pro outro)
+  let lockUntil = 0, stopped = false;
+  const q = [];
+  // o lance aparece no placar e no lance a lance só quando acontece no campo (o gol, quando a bola entra)
+  let pendingReveal = null;
+  const firePending = () => { const f = pendingReveal; pendingReveal = null; if (f) f(); };
+  const holdReveal = (fn, ms) => { firePending(); pendingReveal = fn; later(firePending, ms); };
   const now = () => Date.now();
   const later = (fn, ms) => timers.push(setTimeout(fn, ms / speed));
-  const clearLater = () => { timers.forEach(clearTimeout); timers = []; };
+  const clearLater = (fire = true) => { timers.forEach(clearTimeout); timers = []; if (fire) firePending(); else pendingReveal = null; };
   const busy = (ms) => { busyUntil = Math.max(busyUntil, now() + ms / speed); };
   const isBusy = () => now() < busyUntil;
+  const lock = (ms) => { lockUntil = Math.max(lockUntil, now() + ms / speed); busy(ms); };
+  // bola parada recolocada longe de onde estava: some e reaparece no lugar, em vez de atravessar o campo
+  let lastBall = { x: 50, y: 50 }, jump = false, carryMove = false;
+  const place = (x, y) => { if (Math.hypot(x - lastBall.x, (y - lastBall.y) * 0.62) > 10) jump = true; ball = { x, y }; };
 
   // onde cada um estaria pela formação: o bloco todo anda com a bola; quem "dá a corrida" passa da linha
   function baseSpot(d) {
@@ -999,7 +1009,7 @@ function makeLivePitch(el, m, sim) {
     if (press.has(d)) return press.get(d);
     return baseSpot(d);
   }
-  function draw() {
+  function draw(force = false) {
     computePress();
     const W = root.clientWidth, H = root.clientHeight;
     const at = (x, y) => `translate3d(${(x * W) / 100}px, ${(y * H) / 100}px, 0) translate(-50%, -50%)`;
@@ -1008,9 +1018,26 @@ function makeLivePitch(el, m, sim) {
       d.el.style.transform = at(p.left, p.top);
       d.el.classList.toggle('out', d.out);
     }
-    ballEl.style.transform = at(ball.x, ball.y);
+    // a bola anda numa velocidade que depende da distância (chute, passe, lançamento),
+    // e quem conduz anda junto com ela
+    const dd = Math.hypot(ball.x - lastBall.x, (ball.y - lastBall.y) * 0.62);
+    if (jump) {
+      ballEl.style.transition = 'none'; ballEl.style.opacity = '0';
+      ballEl.style.transform = at(ball.x, ball.y);
+      void ballEl.offsetWidth;
+      ballEl.style.transition = 'opacity .35s'; ballEl.style.opacity = '1';
+    } else if (dd > 0.01 || force) {
+      let dur, ease = 'ease-out';
+      if (ballEl.classList.contains('fast')) dur = clamp(dd * 0.0045, 0.15, 0.45);
+      else if (ballEl.classList.contains('long')) { dur = clamp(dd * 0.014, 0.55, 1.2); ease = 'ease-in-out'; }
+      else if (carryMove) { dur = 0.75; ease = 'ease-in-out'; }
+      else dur = clamp(dd * 0.011, 0.25, 0.8);
+      ballEl.style.transition = `transform ${(dur / speed).toFixed(3)}s ${ease}, opacity .35s`;
+      ballEl.style.transform = at(ball.x, ball.y);
+    }
+    jump = false; carryMove = false; lastBall = { x: ball.x, y: ball.y };
   }
-  const setBall = (x, y, o = null) => { ball = { x: clamp(x, 0.5, 99.5), y: clamp(y, 1, 99) }; owner = o; if (o) poss = o.side; draw(); };
+  const setBall = (x, y, o = null) => { ball = { x: clamp(x, 0.5, 99.5), y: clamp(y, 1, 99) }; carryMove = !!o; owner = o; if (o) poss = o.side; draw(); };
   const give = (d) => { if (!d) return; owner = null; const p = spot(d); owner = d; poss = d.side; ball = { x: p.left, y: p.top }; draw(); };
   const dist = (d, x, y) => { const p = spot(d); return Math.hypot(p.left - x, p.top - y); };
   const nearest = (list, x, y) => list.slice().sort((a, b) => dist(a, x, y) - dist(b, x, y))[0] || null;
@@ -1030,7 +1057,7 @@ function makeLivePitch(el, m, sim) {
     clearTimeout(flashT); flashT = setTimeout(() => flash.classList.remove('on'), ms / speed);
   };
   const kickoff = (side) => {
-    fixed.clear(); poss = side; owner = null; ball = { x: 50, y: 50 };
+    fixed.clear(); poss = side; owner = null; place(50, 50);
     const c = outfield(side).sort((a, b) => b.base - a.base)[0];
     if (c) { owner = c; }
     draw();
@@ -1056,7 +1083,7 @@ function makeLivePitch(el, m, sim) {
     const thrower = nearest(outfield(side), tx, ty);
     if (!thrower) return;
     fixed.set(thrower, { left: tx, top: ty });
-    ball = { x: tx, y: ty }; owner = thrower; poss = side; draw();
+    place(tx, ty); owner = thrower; poss = side; draw();
     later(() => {
       fixed.delete(thrower);
       const mate = nearest(outfield(side).filter((d) => d !== thrower), tx, ty < 50 ? 20 : 80);
@@ -1069,7 +1096,7 @@ function makeLivePitch(el, m, sim) {
     fixed.clear();
     const g = gkOf(side);
     owner = null; poss = side;
-    ball = { x: X(side, 6), y: rnd(40, 60) };
+    place(X(side, 6), rnd(40, 60));
     if (g) { fixed.set(g, { left: X(side, 4.5), top: ball.y }); owner = g; }
     draw();
     later(() => {
@@ -1087,7 +1114,7 @@ function makeLivePitch(el, m, sim) {
     const t = taker && !taker.out ? taker : att[3] || att[0];
     if (!t) return null;
     fixed.set(t, { left: cx, top: ty });
-    ball = { x: cx, y: ty }; owner = t;
+    place(cx, ty); owner = t;
     att.filter((d) => d !== t).slice(0, 4).forEach((d, i) => fixed.set(d, { left: X(side, rnd(85, 92)), top: 35 + i * 9.5 + rnd(-2, 2) }));
     outfield(other(side)).sort((a, b) => a.base - b.base).slice(0, 5).forEach((d, i) => fixed.set(d, { left: X(side, rnd(88, 95)), top: 33 + i * 8.5 + rnd(-2, 2) }));
     const g = gkOf(other(side)); if (g) fixed.set(g, { left: X(side, 98), top: 50 });
@@ -1199,8 +1226,8 @@ function makeLivePitch(el, m, sim) {
   }
   let nextStep = 0;
   const loop = setInterval(() => {
-    if (!document.body.contains(root)) { clearInterval(loop); clearLater(); return; }
-    if (playing && queued && !isBusy() && !pen) { const e = queued; queued = null; restart(e); return; }
+    if (!document.body.contains(root)) { clearInterval(loop); clearLater(false); q.length = 0; return; }
+    pump();
     if (now() >= nextStep) { step(); nextStep = now() + rnd(550, 900) / speed; }
   }, 100);
 
@@ -1214,7 +1241,7 @@ function makeLivePitch(el, m, sim) {
   }
   // A finalização: a jogada é construída do jeito descrito e termina no chute pro alvo.
   function shot(side, e, target, after) {
-    clearLater(); fixed.clear(); queued = null;
+    clearLater(); fixed.clear();
     const opp = other(side);
     const play = inferPlay(e);
     const shooter = byName(side, e.player) || byName(side, e.text) || outfield(side).sort((a, b) => b.base - a.base)[0];
@@ -1267,7 +1294,7 @@ function makeLivePitch(el, m, sim) {
         S(() => { ballEl.classList.remove('long'); pulse(shooter); }, 150);
         break;
       case 'falta': // falta perto da área, barreira e cobrança direta
-        S(() => { owner = null; ball = { x: X(side, rnd(71, 78)), y: rnd(28, 72) }; stageFreeKick(side, shooter, null); pulse(shooter); }, 1500);
+        S(() => { owner = null; place(X(side, rnd(71, 78)), rnd(28, 72)); stageFreeKick(side, shooter, null); pulse(shooter); }, 1500);
         S(() => { fixed.set(shooter, { left: X(side, depthOf(side, ball.x) - 0.8), top: ball.y }); draw(); }, 350);
         shotMs = 250;
         break;
@@ -1295,10 +1322,10 @@ function makeLivePitch(el, m, sim) {
   // Pênalti: bola na marca, goleiro na linha, cobrador atrás da bola, o resto fora da área.
   // dir = time que ataca aquele gol (na disputa de pênaltis é sempre o mesmo gol).
   function stagePenalty(dir, kickSide, taker) {
-    clearLater(); fixed.clear(); queued = null;
+    clearLater(); fixed.clear();
     const keeperSide = other(kickSide);
     owner = null; poss = kickSide;
-    ball = { x: X(dir, 89.5), y: 50 };
+    place(X(dir, 89.5), 50);
     const g = gkOf(keeperSide);
     if (g) fixed.set(g, { left: X(dir, 98.6), top: 50 });
     if (taker) fixed.set(taker, { left: X(dir, 85.5), top: 51.5 });
@@ -1357,7 +1384,7 @@ function makeLivePitch(el, m, sim) {
     else if (e.kind === 'escanteio') corner(side);
     else if (e.kind === 'falta') {
       clearLater(); busy(3000);
-      owner = null; ball = { x: X(side, e.at ?? rnd(30, 75)), y: rnd(15, 85) };
+      owner = null; place(X(side, e.at ?? rnd(30, 75)), rnd(15, 85));
       const foulSide = other(side);
       const fouler = byName(foulSide, e.fouler);
       const victim = byName(side, e.player);
@@ -1369,17 +1396,16 @@ function makeLivePitch(el, m, sim) {
     }
   }
 
-  function event(e, animate) {
+  function run(e, animate, reveal) {
+    firePending(); // o lance anterior já tem que estar no placar
     // o que muda o estado acontece sempre; a animação só no lance mais recente
     if (e.type === 'sub') { const d = byName(e.side, e.out); if (d) { d.name = e.in; d.el.querySelector('span').textContent = e.in; if (animate) pulse(d); } }
     if (e.type === 'red') { const d = byName(e.side, e.player || e.text); if (d) { if (owner === d) owner = null; fixed.delete(d); d.out = true; } }
-    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd' || e.type === 'kickoff' || e.type === 'second') { fixed.clear(); pen = null; queued = null; }
-    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd') { clearLater(); halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); }
+    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd' || e.type === 'kickoff' || e.type === 'second') { fixed.clear(); pen = null; }
+    if (e.type === 'half' || e.type === 'end' || e.type === 'shootoutStart' || e.type === 'shootoutEnd') { clearLater(); halted = true; poss = null; owner = null; place(50, 50); draw(); }
     if (e.type === 'kickoff' || e.type === 'second') { halted = false; busyUntil = 0; kickoff(e.type === 'kickoff' ? 'home' : 'away'); }
-    if (!animate) { draw(); return; }
-    // bola parada no meio de uma jogada: espera a jogada terminar
-    if (e.type === 'restart') { if (isBusy() || pen) queued = e; else restart(e); return; }
-    queued = null;
+    if (!animate) { draw(); reveal(); return; }
+    if (e.type === 'restart') { restart(e); reveal(); return; }
     cap.textContent = `${clockOf(e)} ${evIcon(e)} ${e.text}`.slice(0, 140);
     const side = e.side, opp = side ? other(side) : null;
     switch (e.type) {
@@ -1387,27 +1413,27 @@ function makeLivePitch(el, m, sim) {
         if (e.pen && pen) {
           const t = byName(side, e.player); if (t && t !== pen.taker) { fixed.delete(pen.taker); pen.taker = t; }
           takePenalty('goal', () => kickoff(opp));
-          later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 1700);
-          busy(5200);
-        } else if (e.own) { clearLater(); busy(3400); later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), 900); later(() => kickoff(opp), 3000); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; ball = { x: X(side, 90), y: 50 }; draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
+          holdReveal(() => { showFlash(`GOL! ${m[side].short || m[side].name}`); reveal(); }, 1300);
+          lock(2800);
+        } else if (e.own) { clearLater(); lock(3200); holdReveal(() => { showFlash(`GOL! ${m[side].short || m[side].name}`); reveal(); }, 900); later(() => kickoff(opp), 3000); poss = side; const og = byName(opp, e.player); pulse(og); owner = og; place(X(side, 90), 50); draw(); later(() => { owner = null; setBall(X(side, 99.3), 50); }, 600); }
         else {
           const t = shot(side, e, () => [X(side, 99.3), rnd(45, 55)]);
-          busy(t + 3000);
-          later(() => showFlash(`GOL! ${m[side].short || m[side].name}`), t + 500);
+          lock(t + 2800);
+          holdReveal(() => { showFlash(`GOL! ${m[side].short || m[side].name}`); reveal(); }, t + 300);
           later(() => kickoff(opp), t + 2600);
         }
         break;
       case 'save':
         // defesa: o goleiro segura e repõe; se espalmou pra escanteio (narração antiga), vem o escanteio
-        shot(side, e, () => atGk(opp), () => { pulse(gkOf(opp)); if (!e.play && /escanteio/i.test(e.text)) corner(side); else restartFrom(opp); });
+        lock(shot(side, e, () => atGk(opp), () => { pulse(gkOf(opp)); if (!e.play && /escanteio/i.test(e.text)) corner(side); else restartFrom(opp); }) + 700);
         break;
       case 'miss': case 'shot': {
         const blocked = e.blocked || (!e.play && /bloque|trava/i.test(e.text));
-        if (blocked) shot(side, e, () => [X(side, depthOf(side, ball.x) + rnd(3, 6)), clamp(ball.y + rnd(-6, 6), 10, 90)], () => loose(ball.x + (X(side, 0) < 50 ? -8 : 8), clamp(ball.y + rnd(-12, 12), 8, 92), opp));
-        else shot(side, e, () => [X(side, rnd(99, 100)), Math.random() < 0.5 ? rnd(22, 38) : rnd(62, 78)], () => goalKick(opp));
+        if (blocked) lock(shot(side, e, () => [X(side, depthOf(side, ball.x) + rnd(3, 6)), clamp(ball.y + rnd(-6, 6), 10, 90)], () => loose(ball.x + (X(side, 0) < 50 ? -8 : 8), clamp(ball.y + rnd(-12, 12), 8, 92), opp)) + 700);
+        else lock(shot(side, e, () => [X(side, rnd(99, 100)), Math.random() < 0.5 ? rnd(22, 38) : rnd(62, 78)], () => goalKick(opp)) + 700);
         break;
       }
-      case 'woodwork': shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => loose(X(side, rnd(86, 92)), rnd(30, 70), opp, 400)); break;
+      case 'woodwork': lock(shot(side, e, () => [X(side, 99), Math.random() < 0.5 ? 42 : 58], () => loose(X(side, rnd(86, 92)), rnd(30, 70), opp, 400)) + 700); break;
       case 'penalty': {
         busy(60000); // fica armado até a cobrança
         // o cobrador provável: o atacante mais avançado; a cobrança corrige se for outro
@@ -1422,6 +1448,7 @@ function makeLivePitch(el, m, sim) {
         if (!pen) stagePenalty(kick, kick, t);
         else if (t && t !== pen.taker) { fixed.delete(pen.taker); pen.taker = t; }
         takePenalty(e.type === 'penSave' ? 'save' : 'miss', () => restartFrom(other(kick)));
+        holdReveal(reveal, 1300); lock(2800);
         break;
       }
       case 'shootGoal': case 'shootMiss': {
@@ -1429,6 +1456,7 @@ function makeLivePitch(el, m, sim) {
         const t = byName(side, e.text);
         stagePenalty('home', side, t);
         later(() => takePenalty(e.type === 'shootGoal' ? 'goal' : (Math.random() < 0.6 ? 'save' : 'miss')), 500);
+        holdReveal(reveal, 1800); lock(3200);
         break;
       }
       case 'yellow': case 'red': {
@@ -1441,18 +1469,55 @@ function makeLivePitch(el, m, sim) {
       case 'info': if (side && !halted) { const d = byName(side, e.text); if (d) { pulse(d); give(d); } else poss = side; } break;
       default: break;
     }
+    if (e.type !== 'goal' && !pendingReveal) reveal();
+  }
+  const once = (fn) => { let done = false; return () => { if (!done) { done = true; try { fn(); } catch (err) { console.error('lance', err); } } }; };
+  // roda a fila: espera a jogada em andamento; bola parada (lateral etc.) só entra com o campo livre
+  function pump() {
+    while (!stopped && playing && q.length && now() >= lockUntil) {
+      const it = q[0];
+      if (it.animate && it.e.type === 'restart' && (isBusy() || pen)) {
+        if (q.length > 1) { q.shift(); it.reveal(); continue; } // já tem lance esperando: pula a lateral
+        return;
+      }
+      q.shift();
+      try { run(it.e, it.animate, it.reveal); } catch (err) { console.error('campo', err); it.reveal(); }
+    }
+  }
+  function event(e, animate, onShow) {
+    const reveal = once(onShow || (() => {}));
+    if (stopped) { try { run(e, false, reveal); } catch (err) { console.error('campo', err); reveal(); } return; }
+    q.push({ e, animate, reveal });
+    // ficou muito para trás (velocidade alta): corta a jogada atual e passa o que está esperando sem animar, na ordem
+    if (q.filter((x) => x.animate).length > 2) {
+      clearLater(); lockUntil = 0; busyUntil = 0; fixed.clear(); pen = null;
+      while (q.length > 1) { const it = q.shift(); try { run(it.e, false, it.reveal); } catch (err) { console.error('campo', err); it.reveal(); } }
+    }
+    pump();
   }
   draw();
   // ao redimensionar, reposiciona sem animar
   if (window.ResizeObserver) {
-    const ro = new ResizeObserver(() => { root.classList.add('noanim'); draw(); requestAnimationFrame(() => root.classList.remove('noanim')); });
+    // só "teletransporta" se o campo mudou muito de tamanho (girar o celular); a barra de rolagem aparecendo não
+    let lastW = root.clientWidth;
+    const ro = new ResizeObserver(() => {
+      const big = Math.abs(root.clientWidth - lastW) > 60; lastW = root.clientWidth;
+      if (big) root.classList.add('noanim');
+      draw(true);
+      if (big) requestAnimationFrame(() => root.classList.remove('noanim'));
+    });
     ro.observe(root);
   }
   return {
     event,
     setPlaying(v) { playing = v; },
     setSpeed(s) { speed = s === 'rapido' ? 2.2 : 1; root.style.setProperty('--lp-t', `${0.75 / speed}s`); },
-    stop() { clearLater(); fixed.clear(); pen = null; queued = null; halted = true; poss = null; owner = null; ball = { x: 50, y: 50 }; draw(); },
+    // fim (ou "direto pro resultado"): mostra na hora tudo que estava na fila, na ordem
+    stop() {
+      clearLater();
+      while (q.length) { const it = q.shift(); try { run(it.e, false, it.reveal); } catch (err) { console.error('campo', err); it.reveal(); } }
+      stopped = true; fixed.clear(); pen = null; halted = true; poss = null; owner = null; place(50, 50); draw();
+    },
   };
 }
 
@@ -1460,6 +1525,28 @@ routes.jogo = async (id) => {
   stopWatch();
   const first = await api(`/api/matches/${id}/watch`);
   const m = first.match;
+  if (!first.sim && !m.played && m.live_start) {
+    // amistoso agendado: conta até o apito e aí carrega a transmissão
+    const at = Number(m.live_start), skew = (first.now || Date.now()) - Date.now();
+    $app.innerHTML = `<div class="card broadcast" style="text-align:center">
+      <div class="small muted">${esc(STAGES[m.stage] || '')} agendado</div>
+      <div class="bc-board">
+        <a class="bc-team" href="#/time/${m.home.id}">${shield(m.home, 'lg')}<b>${esc(m.home.name)}</b></a>
+        <div class="bc-center"><div class="bc-score" id="cdT">--:--</div><div class="bc-clock">para o apito inicial</div></div>
+        <a class="bc-team" href="#/time/${m.away.id}">${shield(m.away, 'lg')}<b>${esc(m.away.name)}</b></a>
+      </div>
+      <p class="small muted">Começa às <b>${new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b>. Até lá dá pra mexer na escalação; vale a que estiver salva no apito.</p></div>`;
+    const tickCd = () => {
+      if (!location.hash.startsWith(`#/jogo/${id}`)) return;
+      const left = at - (Date.now() + skew);
+      if (left <= 0) { document.getElementById('cdT').textContent = '0:00'; watchTimer = setTimeout(() => routes.jogo(id), 1200); return; }
+      const sec = Math.ceil(left / 1000);
+      document.getElementById('cdT').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+      watchTimer = setTimeout(tickCd, 250);
+    };
+    tickCd();
+    return;
+  }
   if (!first.sim) {
     $app.innerHTML = `<div class="empty">Esse jogo ${m.played ? 'foi lançado manualmente, não tem transmissão' : 'ainda não foi simulado'}.</div>`;
     return;
@@ -1482,7 +1569,10 @@ routes.jogo = async (id) => {
     </div>
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><h2>Lance a lance</h2><ol class="feed bc-feed" id="bcFeed"></ol></div>
-      <div class="stack"><div class="card" id="bcSide"><h2>Escalações</h2><div id="bcLineups"></div></div><div class="card hidden" id="bcStats"></div></div>
+      <div class="stack"><div class="card" id="bcSide">
+        <div class="tabs sm-tabs"><button data-side="lineups" class="active">Escalações</button><button data-side="mvp">⭐ Melhor jogador</button></div>
+        <div id="bcLineups"></div><div id="bcMvp" class="hidden"><div class="empty">O craque do jogo sai no apito final.</div></div></div>
+        <div class="card hidden" id="bcStats"></div></div>
     </div>`;
   const $ = (x) => document.getElementById(x);
   const feed = $('bcFeed');
@@ -1498,6 +1588,28 @@ routes.jogo = async (id) => {
       <table>${starters.map(row).join('')}${subs.length ? `<tr><td colspan="3" class="small muted">Entraram</td></tr>${subs.map(row).join('')}` : ''}</table></div>`;
   }).join('');
   $('bcLineups').innerHTML = lineupsHtml(false);
+  document.querySelectorAll('[data-side]').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('[data-side]').forEach((x) => x.classList.toggle('active', x === b));
+    $('bcLineups').classList.toggle('hidden', b.dataset.side !== 'lineups');
+    $('bcMvp').classList.toggle('hidden', b.dataset.side !== 'mvp');
+  });
+  // aba do melhor jogador: foto (se tiver), nota e o que fez; embaixo, as maiores notas do jogo
+  const photos = first.photos || {};
+  const mvpHtml = (sim) => {
+    const everyone = ['home', 'away'].flatMap((side) => (sim.lineups?.[side] || []).map((p) => ({ ...p, side })));
+    const mv = sim.mvp && (everyone.find((p) => sim.mvp.id != null && p.id === sim.mvp.id) || everyone.find((p) => p.name === sim.mvp.name && p.side === sim.mvp.side));
+    if (!mv) return '<div class="empty">Sem craque do jogo nessa partida.</div>';
+    const img = photos[mv.id];
+    const did = [mv.goals ? `⚽ ${mv.goals} gol${mv.goals > 1 ? 's' : ''}` : '', mv.assists ? `🅰️ ${mv.assists} assist.` : '', mv.saves ? `🧤 ${mv.saves} defesa${mv.saves > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+    const top = everyone.filter((p) => p.rating != null && p !== mv).sort((a, b) => b.rating - a.rating).slice(0, 5);
+    return `<div class="mvp-card">
+        <div class="mvp-photo">${img ? `<img src="${esc(img)}" alt="" onerror="this.remove()">` : ''}<span>${esc(mv.name.slice(0, 1))}</span></div>
+        <div style="flex:1;min-width:0"><div class="small muted">⭐ Craque do jogo</div><div class="mvp-name">${esc(mv.name)}</div>
+          <div class="row" style="gap:8px;margin-top:4px">${pos(mv.slot || mv.position)} ${teamChip(m[mv.side])}</div>
+          ${did ? `<div class="small" style="margin-top:6px">${did}</div>` : ''}</div>
+        <div class="mvp-rating">${mv.rating.toFixed(1)}<small>nota</small></div></div>
+      ${top.length ? `<h3 style="margin-top:14px">Outros destaques</h3><table>${top.map((p) => `<tr><td>${pos(p.slot || p.position)}</td><td>${esc(p.name)} <span class="small muted">${esc(m[p.side].short || '')}</span></td><td class="num"><span class="ov ${p.rating >= 8 ? 't95' : p.rating >= 7 ? 't94' : ''}">${p.rating.toFixed(1)}</span></td></tr>`).join('')}</table>` : ''}`;
+  };
   let pitch = makeLivePitch($('bcPitch'), m, st.sim);
 
   const evHtml = (e) => {
@@ -1505,18 +1617,26 @@ routes.jogo = async (id) => {
     return `<li class="bc-ev ${e.important ? 'imp' : ''} ev-${e.type}"><span class="bc-min">${clockOf(e)}</span><span class="bc-ic">${evIcon(e)}</span>
       <div style="flex:1">${side && e.type !== 'info' && e.type !== 'restart' ? `<span class="small muted">${esc(side.short || side.name)} · </span>` : ''}${esc(e.text)}</div></li>`;
   };
-  const showUpTo = (n) => {
-    const evs = st.events;
-    const from = st.idx;
-    // lateral só aparece no campo; o resto vai pro lance a lance
-    while (st.idx < n && st.idx < evs.length) { if (!evs[st.idx].quiet) feed.insertAdjacentHTML('afterbegin', evHtml(evs[st.idx])); st.idx++; }
-    // campo: aplica tudo que saiu (substituições, expulsões) e anima só o lance mais recente
-    for (let k = from; k < st.idx; k++) { try { pitch.event(evs[k], k === st.idx - 1); } catch (err) { console.error('campo', err); } }
-    const lastE = evs[st.idx - 1];
-    if (lastE) {
-      $('bcScore').textContent = `${lastE.score[0]} – ${lastE.score[1]}`;
-      if (lastE.type === 'goal') { $('bcScore').classList.remove('flash'); void $('bcScore').offsetWidth; $('bcScore').classList.add('flash'); }
+  // o lance entra no lance a lance e no placar quando acontece no campo (o gol, quando a bola entra)
+  st.scoreIdx = -1;
+  const revealEv = (k, e) => {
+    if (!e.quiet) feed.insertAdjacentHTML('afterbegin', evHtml(e)); // lateral só aparece no campo
+    if (k > st.scoreIdx && e.score) {
+      st.scoreIdx = k;
+      $('bcScore').textContent = `${e.score[0]} – ${e.score[1]}`;
+      if (e.type === 'goal') { $('bcScore').classList.remove('flash'); void $('bcScore').offsetWidth; $('bcScore').classList.add('flash'); }
     }
+  };
+  const showUpTo = (n) => {
+    const evs = st.events, end = Math.min(n, evs.length), p = pitch;
+    // campo: aplica tudo que saiu (substituições, expulsões) e anima só o lance mais recente
+    for (let k = st.idx; k < end; k++) {
+      const e = evs[k];
+      let shown = false;
+      const show = () => { if (!shown && p === pitch) { shown = true; revealEv(k, e); } };
+      try { p.event(e, k === end - 1, show); } catch (err) { console.error('campo', err); show(); }
+    }
+    st.idx = Math.max(st.idx, end);
   };
   const setClock = (minute) => { $('bcClock').textContent = minute; };
   const finish = () => {
@@ -1529,6 +1649,7 @@ routes.jogo = async (id) => {
     $('bcBar').style.width = '100%';
     $('bcStatus').innerHTML = '<span class="tag">Encerrado</span>';
     $('bcLineups').innerHTML = lineupsHtml(true);
+    $('bcMvp').innerHTML = mvpHtml(sim);
     const bar = (label, h, a, pct) => { const tot = h + a || 1; return `<div class="bc-stat"><div class="row small"><b>${h}${pct ? '%' : ''}</b><span class="spacer"></span><span class="muted">${label}</span><span class="spacer"></span><b>${a}${pct ? '%' : ''}</b></div>
       <div class="bc-sbar"><i style="width:${(h / tot) * 100}%;background:${esc(m.home.color1)}"></i><i style="width:${(a / tot) * 100}%;background:${esc(m.away.color1)}"></i></div></div>`; };
     $('bcStats').classList.remove('hidden');
@@ -1605,7 +1726,7 @@ routes.jogo = async (id) => {
   };
   document.querySelectorAll('[data-speed]').forEach((b) => b.onclick = () => {
     if (st.done) { // recomeçar
-      st.done = false; st.idx = 0; st.t = 0; feed.innerHTML = ''; pitch = makeLivePitch($('bcPitch'), m, st.sim); $('bcStats').classList.add('hidden'); $('bcLineups').innerHTML = lineupsHtml(false); $('bcStatus').innerHTML = '';
+      st.done = false; st.idx = 0; st.t = 0; st.scoreIdx = -1; $('bcScore').textContent = '0 – 0'; feed.innerHTML = ''; pitch = makeLivePitch($('bcPitch'), m, st.sim); $('bcStats').classList.add('hidden'); $('bcLineups').innerHTML = lineupsHtml(false); $('bcMvp').innerHTML = '<div class="empty">O craque do jogo sai no apito final.</div>'; $('bcStatus').innerHTML = '';
       if (b.dataset.speed === 'direto') { finish(); return; }
       st.speed = b.dataset.speed; offsets = LREngine.schedule(st.events, st.speed); markSpeed(); st.playing = true; st.last = Date.now(); watchTimer = setTimeout(loop, 60); return;
     }
@@ -1631,15 +1752,38 @@ routes.tabela = async () => {
   }
   $app.innerHTML = `<h1>${esc(settings.season)} — Tabela</h1>
     <div class="grid g2"><div class="stack"><div class="card">${standingsTable(st)}</div>
-      <div class="card"><h2>Artilharia</h2>${stats.artilheiros.length ? `<table><thead><tr><th></th><th>Jogador</th><th>Clube</th><th class="num">⚽</th></tr></thead><tbody>
-        ${stats.artilheiros.map((r, i) => `<tr><td class="pos-cell">${i + 1}</td><td><b>${esc(r.name)}</b>${r.pen ? ` <span class="small muted">(${r.pen} pên.)</span>` : ''}</td><td>${r.team ? teamChip(r.team) : '<span class="muted">—</span>'}</td><td class="num"><b>${r.gols}</b></td></tr>`).join('')}
-        </tbody></table>` : '<div class="empty">Sem gols registrados ainda.</div>'}
-        ${stats.expulsos.length ? `<h3 style="margin-top:18px">🟥 Expulsões</h3><table>${stats.expulsos.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.team ? teamChip(r.team) : ''}</td><td class="num">${r.vermelhos}</td></tr>`).join('')}</table>` : ''}
-      </div></div>
+      <div class="card"><h2>Estatísticas</h2><div class="stat-tabs" id="statTabs"></div><div id="statBody"></div></div></div>
     <div class="card"><h2>Jogos</h2>${groups.size ? [...groups].map(([k, ms]) => `<div class="round-title ${k.endsWith('atual') ? 'cur' : ''}" ${k.endsWith('atual') ? 'id="rodada-atual"' : ''}>${esc(k)}</div>${ms.map(matchRow).join('')}`).join('') : '<div class="empty">A tabela sai sozinha quando houver pelo menos 2 times com 11 jogadores.</div>'}</div></div>`;
+  renderStatTabs(stats);
   const cur = document.getElementById('rodada-atual');
   if (cur && curRound > 1) cur.scrollIntoView({ block: 'start' });
 };
+
+// Artilharia, assistências, notas, craque do jogo, goleiros e expulsões, cada um numa aba.
+let statTab = 'gols';
+function renderStatTabs(stats) {
+  const who = (r) => `${r.image_url ? `<img class="stat-photo" src="${esc(r.image_url)}" alt="" onerror="this.remove()">` : ''}<b>${esc(r.name)}</b>`;
+  const club = (r) => (r.team ? teamChip(r.team) : '<span class="muted">—</span>');
+  const table = (rows, cols, empty) => (rows?.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>Jogador</th><th>Clube</th>${cols.map(([h]) => `<th class="num">${h}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map((r, i) => `<tr><td class="pos-cell">${i + 1}</td><td>${who(r)}</td><td>${club(r)}</td>${cols.map(([, f], j) => `<td class="num">${j === 0 ? `<b>${f(r)}</b>` : f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+    : `<div class="empty">${empty}</div>`);
+  const tabs = {
+    gols: ['⚽ Artilharia', () => table(stats.artilheiros, [['Gols', (r) => r.gols + (r.pen ? ` <span class="small muted">(${r.pen} pên.)</span>` : '')]], 'Sem gols registrados ainda.')],
+    assist: ['🅰️ Assistências', () => table(stats.assistencias, [['Assist.', (r) => r.assist], ['Gols', (r) => r.gols], ['Jogos', (r) => r.jogos]], 'Ninguém deu assistência ainda.')],
+    notas: ['📈 Melhores', () => table(stats.melhores, [['Nota média', (r) => r.nota.toFixed(2)], ['Jogos', (r) => r.jogos], ['⭐', (r) => r.motm || '']], 'Sem jogos simulados ainda.')
+      + (stats.melhores?.length ? `<p class="small muted" style="margin-top:8px">Média das notas, só de quem fez pelo menos ${stats.min_jogos} jogo${stats.min_jogos > 1 ? 's' : ''}. O primeiro é o melhor da competição até aqui.</p>` : '')],
+    motm: ['⭐ Craque do jogo', () => table(stats.craques, [['Vezes', (r) => r.motm], ['Nota média', (r) => r.nota.toFixed(2)], ['Jogos', (r) => r.jogos]], 'Nenhum craque do jogo ainda.')],
+    gk: ['🧤 Paredões', () => table(stats.paredoes, [['Sem sofrer gol', (r) => r.semSofrer], ['Defesas', (r) => r.defesas], ['Jogos', (r) => r.jogos]], 'Sem dados de goleiros ainda.')],
+    red: ['🟥 Expulsões', () => table(stats.expulsos, [['Vermelhos', (r) => r.vermelhos]], 'Ninguém foi expulso.')],
+  };
+  if (!tabs[statTab]) statTab = 'gols';
+  const draw = () => {
+    document.getElementById('statTabs').innerHTML = Object.entries(tabs).map(([k, [l]]) => `<button class="btn sm ${k === statTab ? 'primary' : 'ghost'}" data-st="${k}">${l}</button>`).join('');
+    document.getElementById('statBody').innerHTML = tabs[statTab][1]();
+    document.querySelectorAll('[data-st]').forEach((b) => b.onclick = () => { statTab = b.dataset.st; draw(); });
+  };
+  draw();
+}
 
 // ---------- AMISTOSOS ----------
 routes.amistosos = async () => {
@@ -1656,17 +1800,29 @@ routes.amistosos = async () => {
       <form id="ff"><div class="fields">
         <div><label>Mandante</label><select name="home_id">${opts(mine || ok[0].id)}</select></div>
         <div><label>Visitante</label><select name="away_id">${opts(mine ? other : ok[1].id)}</select></div></div>
-        <label class="check" style="margin-top:12px"><input type="checkbox" name="live"> Ao vivo (todo mundo assiste junto, placar escondido)</label>
+        <div class="fields" style="margin-top:12px"><div><label>Começar em</label><select name="start_in" id="fstart">
+          <option value="0">Agora</option>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">Daqui a ${n} min</option>`).join('')}</select></div></div>
+        <label class="check" style="margin-top:12px" id="flive"><input type="checkbox" name="live"> Ao vivo (todo mundo assiste junto, placar escondido)</label>
+        <p class="small muted hidden" id="fsched" style="margin:8px 0 0">Jogo agendado é sempre ao vivo. A escalação vale como estiver salva na hora do apito, então dá tempo de mexer.</p>
         <button class="btn primary" type="submit" style="margin-top:12px">⚽ Jogar</button></form>`}
     </div>
     <div class="card"><h2>Últimos amistosos</h2>${list.length ? list.map((m) => `<div class="row" style="flex-wrap:nowrap;align-items:center">
         <div style="flex:1">${matchRow({ ...m, events: null })}</div>${m.mine ? `<button class="btn sm ghost" data-fdel="${m.id}" title="Apagar">✕</button>` : ''}</div>`).join('') : '<div class="empty">Nenhum amistoso ainda.</div>'}</div></div>`;
   const f = document.getElementById('ff');
-  if (f) onSubmit(f, async (d) => {
-    if (d.home_id === d.away_id) throw new Error('Escolha dois times diferentes.');
-    const r = await api('/api/friendlies', { body: { home_id: +d.home_id, away_id: +d.away_id, live: !!f.live.checked } });
-    location.hash = `#/jogo/${r.id}`;
-  });
+  if (f) {
+    const fs = document.getElementById('fstart');
+    fs.onchange = () => {
+      const later = +fs.value > 0;
+      document.getElementById('flive').classList.toggle('hidden', later);
+      document.getElementById('fsched').classList.toggle('hidden', !later);
+      document.querySelector('#ff button[type=submit]').textContent = later ? '⏰ Agendar' : '⚽ Jogar';
+    };
+    onSubmit(f, async (d) => {
+      if (d.home_id === d.away_id) throw new Error('Escolha dois times diferentes.');
+      const r = await api('/api/friendlies', { body: { home_id: +d.home_id, away_id: +d.away_id, live: !!f.querySelector('[name=live]').checked, start_in: +fs.value } });
+      location.hash = `#/jogo/${r.id}`;
+    });
+  }
   document.querySelectorAll('[data-fdel]').forEach((b) => b.onclick = () => act(() => api(`/api/friendlies/${b.dataset.fdel}`, { method: 'DELETE' }), 'Amistoso apagado'));
 };
 

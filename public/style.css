@@ -388,3 +388,15 @@ sup.adj.neg { color: var(--red); }
   .topbar { padding-top: calc(env(safe-area-inset-top) + 10px); }
   .foot { padding-bottom: calc(env(safe-area-inset-bottom) + 12px); }
 }
+
+/* aba do melhor jogador */
+.sm-tabs { margin: -4px 0 12px; }
+.mvp-card { display: flex; gap: 14px; align-items: center; padding: 12px; border-radius: 12px; background: linear-gradient(135deg, rgba(245,197,66,.14), rgba(215,43,99,.10)); border: 1px solid rgba(245,197,66,.3); }
+.mvp-photo { position: relative; width: 84px; height: 84px; flex: none; border-radius: 50%; overflow: hidden; background: var(--card2); display: grid; place-items: center; border: 3px solid var(--gold, #f5c542); }
+.mvp-photo span { font-size: 34px; font-weight: 800; color: var(--muted); }
+.mvp-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center top; }
+.mvp-name { font-size: 20px; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.mvp-rating { text-align: center; font-size: 28px; font-weight: 800; color: var(--gold, #f5c542); line-height: 1; }
+.mvp-rating small { display: block; font-size: 10px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .08em; margin-top: 4px; }
+.stat-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.stat-photo { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; object-position: center top; vertical-align: middle; margin-right: 6px; }

@@ -208,7 +208,9 @@
     function playVars(att, defT, shooter, assist, gk) {
       return { team: att.name, TEAM: att.name.toUpperCase(), p: shooter.name, c: assist?.name || '', gk: gk?.name || 'o goleiro', GK: (gk?.name || 'o goleiro').toUpperCase(), assist: assist ? `, passe de ${assist.name}` : '' };
     }
-    const leadText = (play, v) => fill(P.pick(PLAY[play].lead), v);
+    // frase que cita quem deu o passe ({c}) só entra quando teve passe
+    const pickT = (list, v) => { const ok = v.c ? list : list.filter((t) => !t.includes('{c}')); return P.pick(ok.length ? ok : list); };
+    const leadText = (play, v) => fill(pickT(PLAY[play].lead, v), v);
 
     function doSub(t, out, minute, add, reason) {
       if (t.subs >= 5) return null;
@@ -236,7 +238,7 @@
       const pool = kind === 'pen' ? T.penGoal : isLate ? T.goalLate : T.goal;
       let text = fill(R.pick(pool), { TEAM: att.name.toUpperCase(), team: att.name, p: shooter.name, gk: gk?.name || 'o goleiro', min: fmtMin(minute, add), assist: assist ? `, assistência de ${assist.name}` : '' });
       if (play) {
-        text = fill(P.pick(PLAY[play].goal), playVars(att, defT, shooter, assist, gk));
+        { const v = playVars(att, defT, shooter, assist, gk); text = fill(pickT(PLAY[play].goal, v), v); }
         if (isLate) text = `AOS ${fmtMin(minute, add)}! ${text}`;
       }
       push({ min: minute, add, side: att.side, type: 'goal', important: true, player: shooter.name, assist: assist?.name, pen: kind === 'pen', play, by: assist?.name,
@@ -443,10 +445,10 @@
     const totPoss = stats.home.poss + stats.away.poss;
     stats.home.poss = Math.round((stats.home.poss / totPoss) * 100); stats.away.poss = 100 - stats.home.poss;
     const lineup = (t) => t.all.filter((p) => p.on || p.subbedOff != null || p.sentOff != null || p.subbedOn != null || p.injured || t.field.includes(p))
-      .map((p) => ({ id: p.id, name: p.name, position: p.position, slot: p.slot, overall: p.overall, rating: p.rating, goals: p.goals, assists: p.assists,
+      .map((p) => ({ id: p.id, name: p.name, position: p.position, slot: p.slot, overall: p.overall, rating: p.rating, goals: p.goals, assists: p.assists, saves: p.saves || 0,
         starter: !p.subbedOn, subOn: p.subbedOn ?? null, subOff: p.subbedOff ?? null, red: p.sentOff ?? null, yellow: p.yc >= 1, injured: !!p.injured }));
     return {
-      score, shootout, events, stats, mvp: mvp ? { name: mvp.name, rating: mvp.rating, side: H.all.includes(mvp) ? 'home' : 'away' } : null,
+      score, shootout, events, stats, mvp: mvp ? { id: mvp.id, name: mvp.name, rating: mvp.rating, side: H.all.includes(mvp) ? 'home' : 'away' } : null,
       lineups: { home: lineup(H), away: lineup(A) }, injuries, suspensions, form: { home: +H.form.toFixed(2), away: +A.form.toFixed(2) },
     };
   }

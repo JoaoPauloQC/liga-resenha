@@ -39,6 +39,10 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
 - **Colar resultados do grupo** (*Admin → Partidas*): cole a mensagem de resultado do WhatsApp (manchete, ⚽️ gols, 🟥 cartões, 🤕 lesões,
   placar tipo `Godzlima 4-0 Stunamata`), uma ou várias de uma vez. O site acha o jogo na tabela, mostra uma prévia e salva placar e eventos.
   Funciona pelo celular. A artilharia da página *Tabela* sai desses eventos.
+- **Estatísticas** (*Tabela*): artilharia, assistências, melhores notas (o melhor da competição), quem foi mais vezes craque do jogo,
+  goleiros com mais jogos sem sofrer gol e expulsões. Artilharia e expulsões saem dos eventos; o resto sai dos jogos simulados.
+- **Amistosos**: começam na hora ou agendados para daqui a até 5 minutos (sempre ao vivo, com contagem regressiva).
+  O agendado só é simulado no apito, então a escalação vale como estiver salva naquela hora.
 - **Simulação própria** (*Admin → Partidas → ⚡ Simular jogos*): o motor (`public/engine.js`) simula minuto a minuto com as escalações salvas.
   - Força = overall efetivo de cada linha (jogador fora de posição perde overall, exceto −0,5 nas posições extras; linha no gol perde muito), mais uma "forma do dia" aleatória, que é o que gera zebras.
   - Sem roteiro: viradas só acontecem porque quem está perdendo no fim se lança e se expõe.
@@ -47,6 +51,7 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
   - Lesões tiram o jogador de 1 a 4 jogos e expulsões suspendem; a escalação é completada automaticamente com os disponíveis. "Desfazer" reverte tudo isso.
   - Transmissão (`#/jogo/ID`): Normal (1 min = 1 s), Rápido (3 min = 1 s) ou Direto pro resultado, pausando nos lances importantes.
     Com **ao vivo** marcado, todos assistem juntos e o placar só aparece (e conta na tabela) depois do apito final.
+    O campo mostra um lance de cada vez: o placar e o lance a lance só mudam quando a bola entra. A aba *⭐ Melhor jogador* mostra o craque do jogo com foto.
   - Jogadas no estilo Haxball: cada finalização tem um tipo (tabela, ponta e cruzamento, contra-ataque, chute de fora,
     jogada individual, lançamento, escanteio, falta direta, rebote) que muda a narração e a animação no campo. O motor também
     narra laterais, faltas e escanteios. Tudo isso sai de uma sequência aleatória separada: o resultado e a calibragem não mudam.
