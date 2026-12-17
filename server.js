@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db, init, getSetting, setSetting, addNews } = require('./db');
-const { FORMATIONS, POSITIONS, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs, cleanAltPositions } = require('./public/shared.js');
+const { FORMATIONS, POSITIONS, styleOf, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs, cleanAltPositions } = require('./public/shared.js');
 const { parseResults, parseEvents, norm } = require('./results-parser');
 const Engine = require('./public/engine.js');
 
@@ -270,7 +270,7 @@ async function buildSquad(teamId) {
   });
   const players = starters.filter(Boolean);
   const bench = avail.filter((p) => !used.has(p.id)).sort((a, b) => b.overall - a.overall).slice(0, 12);
-  return { name: t.name, short: t.short, formation, players, bench };
+  return { name: t.name, short: t.short, formation, style: styleOf(formation), players, bench };
 }
 
 function autoHeadline(sim, h, a) {
@@ -611,7 +611,7 @@ app.put('/api/teams/:id/logo', wrap(async (req) => {
 app.put('/api/teams/:id/lineup', wrap(async (req) => {
   const t = await getTeam(int(req.params.id));
   if (!canManageTeam(req.user, t)) fail(403, 'Só o dono do time pode mudar a escalação.');
-  const formation = str(req.body.formation, 12);
+  const formation = str(req.body.formation, 30);
   if (!FORMATIONS[formation]) fail(400, 'Formação inválida.');
   const size = FORMATIONS[formation].length;
   const ids = (Array.isArray(req.body.lineup) ? req.body.lineup : []).slice(0, size).map((x) => int(x));
@@ -910,7 +910,7 @@ app.post('/api/admin/requests/:id/:action', wrap(async (req) => {
       const attrs = fitAttrs(p.attrs || suggestAttrs(p.position, p.overall), p.position, to);
       const final = overallFrom(attrs, p.position);
       await db.prepare('UPDATE players SET overall = ?, attrs = ?::jsonb WHERE id = ?').run(final, JSON.stringify(attrs), p.id);
-      await addNews('contratacao', `${t.emoji} ${p.name} (${t.name}) sobe de overall: ${p.overall} → ${final}.`);
+      await addNews('contratacao', `${t.emoji} ${t.name} renovou com ${p.name}: overall ${p.overall} → ${final}.`);
     } else if (r.type === 'posicoes') {
       const p = await getPlayer(payload.player_id);
       if (!p || p.team_id !== r.team_id) fail(400, 'Jogador não está mais no time.');

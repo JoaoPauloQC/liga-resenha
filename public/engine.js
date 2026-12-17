@@ -165,6 +165,8 @@
     // forma do dia: o que permite zebra. Desvio ~1 ponto de overall.
     H.form = R.normal() * 1.25 + (opts.homeAdvantage ?? 0.3);
     A.form = R.normal() * 1.25;
+    // estilo da formação (−1 retranca … +1 tudo pro ataque); 0 = equilibrado, igual ao motor antigo
+    H.off = clamp(+opts.home.style || 0, -1, 1); A.off = clamp(+opts.away.style || 0, -1, 1);
     const score = { home: 0, away: 0 };
     const stats = { home: { shots: 0, onTarget: 0, poss: 0, corners: 0, fouls: 0, yellows: 0, reds: 0, saves: 0 }, away: { shots: 0, onTarget: 0, poss: 0, corners: 0, fouls: 0, yellows: 0, reds: 0, saves: 0 } };
     const events = [];
@@ -266,7 +268,8 @@
       const losing = score[att.side] < score[defT.side];
       const urgency = minute > 60 && losing ? 0.35 : 0;
       // chegar com perigo depende do ataque contra a defesa
-      const danger = logistic(-0.25 + 0.16 * (La.att - Ld.def) + urgency * 0.5);
+      // estilo: quem joga pra frente chega mais, e quem se lança deixa espaço atrás (o adversário também chega mais)
+      const danger = logistic(-0.25 + 0.16 * (La.att - Ld.def) + urgency * 0.5 + 0.24 * (att.off + defT.off));
       if (!R.chance(danger)) {
         if (R.chance(0.16)) push({ min: minute, add, side: att.side, type: 'info', text: fill(R.pick(T.build), { team: att.name, p: pickShooter(att).name }) });
         return;
@@ -289,7 +292,8 @@
       }
       const shooter = pickShooter(att);
       const assist = R.chance(0.72) ? pickAssist(att, shooter) : null;
-      const big = R.chance(0.17 + urgency * 0.1);
+      // contra-ataque: time fechado pega o adversário que se lançou desarrumado (chance clara)
+      const big = R.chance(0.17 + urgency * 0.1 + (att.off < 0 && defT.off > 0 ? 0.12 * -att.off * defT.off : 0));
       stats[att.side].shots++;
       const gkP = Ld.gkP;
       // descreve a jogada: construção + desfecho (a sequência R continua sendo consumida igual)
@@ -339,7 +343,8 @@
       // ataques (jogo mais aberto no fim quando alguém está perdendo)
       const open = minute > 70 && score.home !== score.away ? 0.06 : 0;
       const before = events.length;
-      if (R.chance(0.36 + open)) attack(R.chance(pHome) ? H : A, minute, add);
+      // dois times abertos = jogo lá e cá; dois fechados = jogo truncado
+      if (R.chance((0.36 + open) * (1 + 0.1 * (H.off + A.off)))) attack(R.chance(pHome) ? H : A, minute, add);
       // faltas e cartões
       for (const t of [H, A]) {
         if (R.chance(0.13)) {

@@ -1,5 +1,5 @@
 /* Liga Resenha — front-end (SPA sem framework) */
-const { POSITIONS, FORMATIONS, ATTR_LABELS, attrKeys, overallFrom, fitAttrs, suggestAttrs, MAX_ALT, cleanAltPositions } = window.LR;
+const { POSITIONS, FORMATIONS, styleOf, styleLabel, ATTR_LABELS, attrKeys, overallFrom, fitAttrs, suggestAttrs, MAX_ALT, cleanAltPositions } = window.LR;
 const $app = document.getElementById('app');
 const state = { me: null, myTeam: null, settings: {} };
 
@@ -433,6 +433,15 @@ routes.time = async (id, tab) => {
   ({ escalacao: renderLineup, elenco: renderSquad, jogos: renderTeamMatches, transferencias: renderTeamTransfers, extrato: renderLedger, editar: renderEditTeam })[teamTab](body, d);
 };
 
+// o que cada estilo de formação faz no motor das partidas
+const STYLE_TIP = {
+  Retranca: 'Fecha a casinha: sofre bem menos, cria pouco e mata no contra-ataque quem se lança. Jogo de poucos gols e muito empate.',
+  Defensivo: 'Mais protegido: sofre menos e cria menos. Bom pra segurar um favorito.',
+  Equilibrado: 'Nem lá, nem cá: o jogo depende dos jogadores.',
+  Ofensivo: 'Vai pra cima: cria mais, mas deixa espaço atrás. Jogo mais aberto.',
+  'Tudo pro ataque': 'Abafa: chega muito, mas se expõe a contra-ataques. Bom quando precisa do gol.',
+};
+
 function renderLineup(body, d) {
   const t = d.team, mine = d.canManage;
   let formation = FORMATIONS[t.formation] ? t.formation : '4-3-3';
@@ -458,10 +467,12 @@ function renderLineup(body, d) {
       <div>
         <div class="row" style="margin-bottom:12px">
           <label style="margin:0">Formação</label>
-          <select id="fm" ${mine ? '' : 'disabled'} style="width:auto">${Object.keys(FORMATIONS).map((f) => `<option ${f === formation ? 'selected' : ''}>${f}</option>`).join('')}</select>
+          <select id="fm" ${mine ? '' : 'disabled'} style="width:auto">${Object.keys(FORMATIONS).map((f) => `<option value="${f}" ${f === formation ? 'selected' : ''}>${f} · ${styleLabel(styleOf(f))}</option>`).join('')}</select>
+          <span class="tag ${styleOf(formation) < -0.2 ? 'info' : styleOf(formation) > 0.2 ? 'sale' : ''}" title="${esc(STYLE_TIP[styleLabel(styleOf(formation))])}">${styleLabel(styleOf(formation))}</span>
           <span class="spacer"></span><span class="muted small">Média do XI</span> ${avgEff != null ? ov(avgEff.toFixed(1)) : '—'}
           ${avgEff != null && avgRaw - avgEff >= 0.05 ? `<span class="small muted" title="Média sem contar os improvisos">(${avgRaw.toFixed(1)} sem improvisos)</span>` : ''}
         </div>
+        <p class="small muted" style="margin:-4px 0 12px"><b>${styleLabel(styleOf(formation))}:</b> ${esc(STYLE_TIP[styleLabel(styleOf(formation))])}</p>
         ${improv.length ? `<div class="notice ${totalLoss >= 10 ? 'warn' : ''}" style="margin-bottom:12px">
           ${improv.map((x) => `<b>${esc(x.p.name)}</b> (${x.p.position}) ${isAlt(x.p, x.s.pos) ? 'na posição extra' : 'improvisado de'} ${x.s.pos}: ${x.p.overall} → <b>${fmtN(effAt(x.p, x.s.pos))}</b>`).join('<br>')}
         </div>` : ''}
@@ -1662,7 +1673,8 @@ routes.jogo = async (id) => {
     $('bcMvp').classList.toggle('hidden', b.dataset.side !== 'mvp');
   });
   // aba do melhor jogador: foto (se tiver), nota e o que fez; embaixo, as maiores notas do jogo
-  const photos = first.photos || {};
+  // as fotos vêm com o jogo encerrado; quem assistiu ao vivo recebe no apito final
+  let photos = first.photos || {};
   const mvpHtml = (sim) => {
     const everyone = ['home', 'away'].flatMap((side) => (sim.lineups?.[side] || []).map((p) => ({ ...p, side })));
     const mv = sim.mvp && (everyone.find((p) => sim.mvp.id != null && p.id === sim.mvp.id) || everyone.find((p) => p.name === sim.mvp.name && p.side === sim.mvp.side));
@@ -1761,7 +1773,7 @@ routes.jogo = async (id) => {
     const poll = async () => {
       try {
         const d = await api(`/api/matches/${id}/watch`);
-        if (!d.live) { st.sim = d.sim; st.events = d.sim.events; finish(); return; }
+        if (!d.live) { st.sim = d.sim; st.events = d.sim.events; photos = d.photos || photos; finish(); return; }
         st.events = d.sim.events; base = { elapsed: d.live.elapsed, at: Date.now(), offsets: d.sim.offsets };
         // busca logo que o próximo lance sai no servidor, pra ele chegar antes de aparecer na tela
         watchTimer = setTimeout(poll, Math.min(1500, Math.max(400, d.next_in ?? 1500)));

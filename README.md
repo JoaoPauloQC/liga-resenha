@@ -28,7 +28,7 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
   e o admin aprova, podendo ajustar antes. O admin também pode criar direto em *Admin → Personagens*.
 - **Escudos**: o dono envia a imagem em *Meu time → Editar clube* e o admin pode enviar por qualquer time em *Admin → Times & Resenhais*.
   A imagem é ajustada para 256×256 e aparece em todo o site. Enquanto um time não tiver escudo, aparece o escudo com as cores e o emoji.
-- **Meu time**: formação (4-3-3, 4-4-2, 4-2-3-1, 3-5-2…), escalação no campo, posição dos jogadores, não relacionados, colocar à venda.
+- **Meu time**: formação (26 opções, de retranca a tudo pro ataque: 4-3-3 normal/defensivo/ofensivo/falso 9, 4-4-2, 4-2-3-1, 3-5-2, 5-4-1, 3-3-4…), escalação no campo, posição dos jogadores, não relacionados, colocar à venda.
 - **Solicitar jogador**: no mercado ou no elenco de outro time → proposta em Resenhais e/ou jogadores → o **dono aceita ou recusa** →
   o **admin homologa** → a transferência é feita e os saldos são atualizados. Se a proposta cobre o preço pedido de quem está à venda, vai direto para o admin.
 - **Renovação**: pedido para subir o overall de um jogador (o admin aprova).
@@ -46,6 +46,9 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
 - **Simulação própria** (*Admin → Partidas → ⚡ Simular jogos*): o motor (`public/engine.js`) simula minuto a minuto com as escalações salvas.
   - Força = overall efetivo de cada linha (jogador fora de posição perde overall, exceto −0,5 nas posições extras; linha no gol perde muito), mais uma "forma do dia" aleatória, que é o que gera zebras.
   - Sem roteiro: viradas só acontecem porque quem está perdendo no fim se lança e se expõe.
+  - Estilo da formação (`FORMATION_STYLE` em `public/shared.js`, de −1 retranca a +1 tudo pro ataque): ofensivo cria mais e se expõe mais,
+    defensivo sofre menos e cria menos, e retranca puxa contra-ataque contra quem se lança. Nenhuma é melhor que todas: com times iguais o aproveitamento fica parelho;
+    muda o tipo de jogo (5-4-1 x 5-4-1 ~1,6 gol por jogo; 3-3-4 x 3-3-4 ~3,9). Formações equilibradas (4-3-3, 4-4-2, 4-2-3-1…) jogam igual ao motor antigo.
   - Calibragem (milhares de jogos): times iguais 41% / 25% / 34%; favorito com +2 de overall vence ~67% e perde ~14%; ~2,8 gols por jogo; viradas em ~9% dos jogos.
   - Mata-mata soma ida e volta; volta empatada no agregado ou final empatada vai para os pênaltis.
   - Lesões tiram o jogador de 1 a 4 jogos e expulsões suspendem; a escalação é completada automaticamente com os disponíveis. "Desfazer" reverte tudo isso.
