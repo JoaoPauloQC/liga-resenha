@@ -32,6 +32,7 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
 - **Solicitar jogador**: no mercado ou no elenco de outro time → proposta em Resenhais e/ou jogadores → o **dono aceita ou recusa** →
   o **admin homologa** → a transferência é feita e os saldos são atualizados. Se a proposta cobre o preço pedido de quem está à venda, vai direto para o admin.
 - **Renovação**: pedido para subir o overall de um jogador (o admin aprova).
+- **Posições extras**: cada jogador pode ter até 2 posições extras, onde rende só 0,5 a menos. O admin define; o dono pede pelo botão ➕ Posições no elenco. No cadastro, use `Nome (ATA/PE/MEI) 94`.
 - **Resenhal**: todos começam com 50, o Account (campeão da LR8) com 100. O admin pode creditar/debitar com motivo; cada time vê seu extrato.
 - **Admin**: pendências, times/donos/saldos, personagens, partidas (gerar turno e returno, lançar placar e gols, sortear os playoffs do 7º ao 10º),
   notícias, campeões/sedes de cada edição, usuários, configurações (abrir/fechar mercado, prazo, homologação obrigatória).
@@ -39,7 +40,7 @@ As tabelas ficam com RLS ligado e sem políticas: a API pública do Supabase (ch
   placar tipo `Godzlima 4-0 Stunamata`), uma ou várias de uma vez. O site acha o jogo na tabela, mostra uma prévia e salva placar e eventos.
   Funciona pelo celular. A artilharia da página *Tabela* sai desses eventos.
 - **Simulação própria** (*Admin → Partidas → ⚡ Simular jogos*): o motor (`public/engine.js`) simula minuto a minuto com as escalações salvas.
-  - Força = overall efetivo de cada linha (jogador fora de posição perde overall; linha no gol perde muito), mais uma "forma do dia" aleatória, que é o que gera zebras.
+  - Força = overall efetivo de cada linha (jogador fora de posição perde overall, exceto −0,5 nas posições extras; linha no gol perde muito), mais uma "forma do dia" aleatória, que é o que gera zebras.
   - Sem roteiro: viradas só acontecem porque quem está perdendo no fim se lança e se expõe.
   - Calibragem (milhares de jogos): times iguais 41% / 25% / 34%; favorito com +2 de overall vence ~67% e perde ~14%; ~2,8 gols por jogo; viradas em ~9% dos jogos.
   - Mata-mata soma ida e volta; volta empatada no agregado ou final empatada vai para os pênaltis.

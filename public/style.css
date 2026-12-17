@@ -321,6 +321,15 @@ code { background: var(--bg2); padding: 1px 6px; border-radius: 5px; font-size: 
 .slot .loss.big { background: var(--red); color: #fff; }
 .slot.mismatch .dot { box-shadow: 0 0 0 2px var(--yellow); }
 .slot.mismatch.bigloss .dot { box-shadow: 0 0 0 2px var(--red); }
+.slot.altpos .sp { color: #8fe0ff; }
+.slot.altpos .dot { box-shadow: 0 0 0 2px #4fb6e0; }
+.slot .loss.alt { background: #4fb6e0; color: #062233; }
+/* posições extras */
+.pos.alt { min-width: 0; padding: 2px 5px; font-size: 10px; opacity: .8; outline: 1px dashed currentColor; outline-offset: -1px; background: transparent; }
+.alt-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.alt-opt { font: inherit; font-size: 12px; font-weight: 800; padding: 5px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--card2); color: var(--muted); cursor: pointer; }
+.alt-opt.on { background: var(--accent, #d72b63); border-color: transparent; color: #fff; }
+.alt-opt:disabled { opacity: .35; cursor: not-allowed; }
 .eff-old { text-decoration: line-through; color: var(--muted); font-size: 12px; }
 .slot .dot.dec { font-size: 12px; letter-spacing: -.02em; }
 

@@ -97,6 +97,20 @@
     return out;
   }
 
+  // Posições extras: até 2, sem repetir a principal; goleiro não mistura com jogador de linha.
+  const MAX_ALT = 2;
+  function cleanAltPositions(list, primary) {
+    const arr = Array.isArray(list) ? list : typeof list === 'string' ? list.split(/[\s,/]+/) : [];
+    const out = [];
+    for (const x of arr) {
+      const v = String(x || '').trim().toUpperCase();
+      if (!POSITIONS.includes(v) || v === primary || out.includes(v) || (v === 'GOL') !== (primary === 'GOL')) continue;
+      out.push(v);
+      if (out.length === MAX_ALT) break;
+    }
+    return out;
+  }
+
   // Aleatório com semente (para o servidor gerar sempre o mesmo resultado a partir do id).
   function seeded(seed) {
     let a = seed >>> 0;
@@ -111,7 +125,7 @@
 
   const api = {
     POSITIONS, FORMATIONS,
-    ATTRS, ATTR_LABELS, OUTFIELD, KEEPER, WEIGHTS, attrKeys, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs, seeded,
+    ATTRS, ATTR_LABELS, OUTFIELD, KEEPER, WEIGHTS, attrKeys, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs, seeded, MAX_ALT, cleanAltPositions,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LR = api;

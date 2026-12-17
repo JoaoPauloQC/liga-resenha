@@ -1,5 +1,5 @@
 /* Liga Resenha — front-end (SPA sem framework) */
-const { POSITIONS, FORMATIONS, ATTR_LABELS, attrKeys, overallFrom, fitAttrs, suggestAttrs } = window.LR;
+const { POSITIONS, FORMATIONS, ATTR_LABELS, attrKeys, overallFrom, fitAttrs, suggestAttrs, MAX_ALT, cleanAltPositions } = window.LR;
 const $app = document.getElementById('app');
 const state = { me: null, myTeam: null, settings: {} };
 
@@ -25,6 +25,10 @@ function toast(msg, err = false) {
 const coin = (n) => `<span class="coin ${n < 0 ? 'neg' : ''}">${esc(n)}</span>`;
 const ov = (n) => `<span class="ov ${n >= 96 ? 't96' : n === 95 ? 't95' : n === 94 ? 't94' : n === 93 ? 't93' : ''}">${esc(n)}</span>`;
 const pos = (p) => `<span class="pos ${esc(p)}">${esc(p)}</span>`;
+// posições extras: rende quase igual (−0,5) lá; quem define é o admin
+const altsOf = (p) => (Array.isArray(p?.alt_positions) ? p.alt_positions : []);
+const altTags = (p) => altsOf(p).map((x) => ` <span class="pos alt ${esc(x)}" title="Posição extra: rende só 0,5 a menos">${esc(x)}</span>`).join('');
+const posTags = (p) => pos(p.position) + altTags(p);
 
 // ---------- atributos ----------
 const ATTR_SHORT = { chute: 'Chu', passe: 'Pas', drible: 'Dri', marcacao: 'Mar', velocidade: 'Vel', fisico: 'Fís', catar: 'Cat', reflexo: 'Ref', posicionamento: 'Pos', reposicao: 'Rep' };
@@ -82,9 +86,30 @@ function mountAttrEditor(el, o) {
   };
 }
 
+// Escolha das posições extras (até 2). o.primary: posição principal; o.selected: extras atuais.
+function altPicker(el, o) {
+  const st = { primary: o.primary, sel: cleanAltPositions(o.selected, o.primary) };
+  const draw = () => {
+    if (st.primary === 'GOL') { el.innerHTML = '<div class="small muted">Goleiro não tem posição extra.</div>'; return; }
+    el.innerHTML = `<div class="alt-pick">${POSITIONS.filter((x) => x !== 'GOL' && x !== st.primary).map((x) => {
+      const on = st.sel.includes(x);
+      return `<button type="button" class="alt-opt ${on ? 'on' : ''}" data-ap="${x}" ${!on && st.sel.length >= MAX_ALT ? 'disabled' : ''}>${x}</button>`;
+    }).join('')}</div><div class="small muted" style="margin-top:4px">Até ${MAX_ALT}. Nelas o jogador rende só 0,5 a menos que na posição dele${st.sel.length ? ` · escolhidas: <b>${st.sel.join(', ')}</b>` : ''}.</div>`;
+  };
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ap]');
+    if (!b) return;
+    const x = b.dataset.ap;
+    st.sel = st.sel.includes(x) ? st.sel.filter((y) => y !== x) : st.sel.concat(x).slice(0, MAX_ALT);
+    draw(); o.onChange?.(st.sel);
+  });
+  draw();
+  return { get: () => st.sel.slice(), setPrimary(p) { st.primary = p; st.sel = cleanAltPositions(st.sel, p); draw(); } };
+}
+
 function viewPlayerModal(p) {
   openModal(`<div class="row" style="gap:10px;margin-bottom:6px">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}
-      <h2 style="margin:0">${esc(p.name)}</h2><span class="spacer"></span>${pos(p.position)} ${ov(p.overall)}</div>
+      <h2 style="margin:0">${esc(p.name)}</h2><span class="spacer"></span>${posTags(p)} ${ov(p.overall)}</div>
     ${p.origin ? `<p class="muted small" style="margin-top:0">${esc(p.origin)}</p>` : ''}
     ${attrBars(p.attrs, p.position)}
     <div class="row" style="margin-top:16px"><span class="spacer"></span><button class="btn ghost" data-close>Fechar</button></div>`);
@@ -100,7 +125,7 @@ const STATUS = {
   pendente: ['Pendente', 'warn'], aprovada: ['Aprovada', 'ok'],
 };
 const statusTag = (s) => { const [l, c] = STATUS[s] || [s, '']; return `<span class="tag ${c}">${esc(l)}</span>`; };
-const REQ_LABEL = { criar_time: 'Criar time', assumir_time: 'Assumir time', novo_jogador: 'Novo(s) personagem(ns)', renovacao: 'Aumento de overall', outro: 'Outro pedido' };
+const REQ_LABEL = { criar_time: 'Criar time', assumir_time: 'Assumir time', novo_jogador: 'Novo(s) personagem(ns)', renovacao: 'Aumento de overall', posicoes: 'Posições extras', outro: 'Outro pedido' };
 
 function openModal(html) {
   document.getElementById('modalBox').innerHTML = html;
@@ -427,6 +452,7 @@ function renderLineup(body, d) {
     const avgRaw = filled.length ? filled.reduce((sum, x) => sum + x.p.overall, 0) / filled.length : null;
     const avgEff = filled.length ? filled.reduce((sum, x) => sum + effAt(x.p, x.s.pos), 0) / filled.length : null;
     const improv = filled.filter((x) => x.p.position !== x.s.pos);
+    const isAlt = (p, sp) => altsOf(p).includes(sp);
     const totalLoss = improv.reduce((sum, x) => sum + (x.p.overall - effAt(x.p, x.s.pos)), 0);
     body.innerHTML = `<div class="grid g2">
       <div>
@@ -437,20 +463,21 @@ function renderLineup(body, d) {
           ${avgEff != null && avgRaw - avgEff >= 0.05 ? `<span class="small muted" title="Média sem contar os improvisos">(${avgRaw.toFixed(1)} sem improvisos)</span>` : ''}
         </div>
         ${improv.length ? `<div class="notice ${totalLoss >= 10 ? 'warn' : ''}" style="margin-bottom:12px">
-          ${improv.map((x) => `<b>${esc(x.p.name)}</b> (${x.p.position}) improvisado de ${x.s.pos}: ${x.p.overall} → <b>${fmtN(effAt(x.p, x.s.pos))}</b>`).join('<br>')}
+          ${improv.map((x) => `<b>${esc(x.p.name)}</b> (${x.p.position}) ${isAlt(x.p, x.s.pos) ? 'na posição extra' : 'improvisado de'} ${x.s.pos}: ${x.p.overall} → <b>${fmtN(effAt(x.p, x.s.pos))}</b>`).join('<br>')}
         </div>` : ''}
         <div class="pitch-wrap"><div class="pitch" style="--shirt:${esc(t.color1)};--shirt-text:${esc(t.color2)}">
           ${slots.map((s, i) => {
             const p = lineup[i] ? byId.get(lineup[i]) : null;
             const off = p && p.position !== s.pos;
+            const alt = off && isAlt(p, s.pos);
             const loss = off ? Math.round((p.overall - effAt(p, s.pos)) * 10) / 10 : 0;
-            return `<div class="slot ${p ? '' : 'vacant'} ${mine ? 'editable' : ''} ${off ? 'mismatch' : ''} ${loss >= 10 ? 'bigloss' : ''}" data-slot="${i}" style="left:${s.x}%;top:${s.y}%"
-                ${off ? `title="${esc(p.name)} é ${p.position}: aqui rende ${fmtN(effAt(p, s.pos))} (perde ${fmtN(loss)})"` : ''}>
-              <div class="dot ${off && !Number.isInteger(effAt(p, s.pos)) ? 'dec' : ''}">${p ? `${fmtN(off ? effAt(p, s.pos) : p.overall)}${p.image_url ? `<img src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}` : '+'}${loss ? `<span class="loss ${loss >= 10 ? 'big' : ''}">-${fmtN(loss)}</span>` : ''}</div>
+            return `<div class="slot ${p ? '' : 'vacant'} ${mine ? 'editable' : ''} ${off ? (alt ? 'altpos' : 'mismatch') : ''} ${loss >= 10 ? 'bigloss' : ''}" data-slot="${i}" style="left:${s.x}%;top:${s.y}%"
+                ${off ? `title="${esc(p.name)} é ${p.position}${alt ? ` e joga de ${s.pos} como posição extra` : ''}: aqui rende ${fmtN(effAt(p, s.pos))} (perde ${fmtN(loss)})"` : ''}>
+              <div class="dot ${off && !Number.isInteger(effAt(p, s.pos)) ? 'dec' : ''}">${p ? `${fmtN(off ? effAt(p, s.pos) : p.overall)}${p.image_url ? `<img src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}` : '+'}${loss ? `<span class="loss ${loss >= 10 ? 'big' : ''} ${alt ? 'alt' : ''}">-${fmtN(loss)}</span>` : ''}</div>
               <div class="nm">${p ? (p.unavailable ? (p.unavailable_reason?.startsWith('Suspenso') ? '🟥 ' : '🤕 ') : '') + esc(p.name) : (mine ? 'Escolher' : '—')}</div><div class="sp">${s.pos}${off ? ` (${p.position})` : ''}</div></div>`;
           }).join('')}
         </div></div>
-        ${mine ? '<div class="row" style="margin-top:14px;justify-content:center"><button class="btn primary" id="saveXI">Salvar escalação</button><button class="btn ghost" id="autoXI">Escalar automaticamente</button></div><p class="muted small" style="text-align:center">Clique numa posição para escolher o jogador. Fora da posição de origem o jogador rende menos: o selo mostra quanto ele perde (posição vizinha −1,5; mesmo setor −2,5; outro setor −4,5; goleiro na linha −16; jogador de linha no gol −24).</p>' : ''}
+        ${mine ? '<div class="row" style="margin-top:14px;justify-content:center"><button class="btn primary" id="saveXI">Salvar escalação</button><button class="btn ghost" id="autoXI">Escalar automaticamente</button></div><p class="muted small" style="text-align:center">Clique numa posição para escolher o jogador. Fora da posição de origem o jogador rende menos: o selo mostra quanto ele perde (posição extra −0,5; posição vizinha −1,5; mesmo setor −2,5; outro setor −4,5; goleiro na linha −16; jogador de linha no gol −24).</p>' : ''}
       </div>
       <div class="stack">
         <div class="card flat"><h3>Banco (${bench.length})</h3>${bench.length ? `<table>${bench.map((p) => `<tr><td>${pos(p.position)}</td><td>${esc(p.name)}</td><td class="num">${ov(p.overall)}</td></tr>`).join('')}</table>` : '<p class="muted small">Ninguém no banco.</p>'}</div>
@@ -463,6 +490,7 @@ function renderLineup(body, d) {
       const used = new Set(); lineup = slots.map(() => null);
       const pool = d.players.filter((p) => !p.unlisted).sort((a, b) => b.overall - a.overall);
       slots.forEach((s, i) => { const p = pool.find((x) => !used.has(x.id) && x.position === s.pos); if (p) { used.add(p.id); lineup[i] = p.id; } });
+      slots.forEach((s, i) => { if (!lineup[i]) { const p = pool.find((x) => !used.has(x.id) && altsOf(x).includes(s.pos)); if (p) { used.add(p.id); lineup[i] = p.id; } } });
       slots.forEach((s, i) => { if (!lineup[i]) { const p = pool.find((x) => !used.has(x.id) && (s.pos === 'GOL') === (x.position === 'GOL')) || pool.find((x) => !used.has(x.id)); if (p) { used.add(p.id); lineup[i] = p.id; } } });
       draw();
     };
@@ -473,8 +501,8 @@ function renderLineup(body, d) {
       const opts = d.players.filter((p) => !p.unlisted).sort((a, b) => effAt(b, s.pos) - effAt(a, s.pos) || b.overall - a.overall);
       openModal(`<h2>${s.pos} — escolher jogador</h2><div class="pick-list">
         <button data-pid=""><span class="muted">— Deixar vazio —</span></button>
-        ${opts.map((p) => { const e = effAt(p, s.pos); return `<button data-pid="${p.id}">${pos(p.position)} <span style="flex:1">${esc(p.name)}${p.unavailable ? ` <span class="tag bad">${esc(p.unavailable_reason || 'fora')}</span>` : ''}</span>${lineup.includes(p.id) ? '<span class="tag">no XI</span>' : ''}
-          ${e !== p.overall ? `<span class="eff-old">${p.overall}</span> ${ov(fmtN(e))} <span class="tag ${p.overall - e >= 10 ? 'bad' : 'warn'}">-${fmtN(Math.round((p.overall - e) * 10) / 10)}</span>` : ov(p.overall)}</button>`; }).join('')}
+        ${opts.map((p) => { const e = effAt(p, s.pos); return `<button data-pid="${p.id}">${posTags(p)} <span style="flex:1">${esc(p.name)}${p.unavailable ? ` <span class="tag bad">${esc(p.unavailable_reason || 'fora')}</span>` : ''}</span>${lineup.includes(p.id) ? '<span class="tag">no XI</span>' : ''}
+          ${e !== p.overall ? `<span class="eff-old">${p.overall}</span> ${ov(fmtN(e))} <span class="tag ${isAlt(p, s.pos) ? 'info' : p.overall - e >= 10 ? 'bad' : 'warn'}">-${fmtN(Math.round((p.overall - e) * 10) / 10)}</span>` : ov(p.overall)}</button>`; }).join('')}
       </div><div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Fechar</button></div>`);
       document.querySelectorAll('[data-pid]').forEach((b) => b.onclick = () => {
         const pid = b.dataset.pid ? +b.dataset.pid : null;
@@ -494,11 +522,11 @@ function renderSquad(body, d) {
   const owner = state.myTeam && state.myTeam.id === d.team.id; // dono pede aumento; o admin aprova
   const xi = new Set(d.team.lineup.filter(Boolean));
   body.innerHTML = `
-    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga), use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Para subir o overall de alguém, clique em <b>⬆️ Pedir aumento</b> no jogador. Venda, multa e "não relacionado" você muda aqui mesmo. A posição só o admin muda; na escalação você pode improvisar qualquer um, mas fora da posição ele rende menos.</div>` : ''}
+    ${mine ? `<div class="notice" style="margin-bottom:14px">Para trazer personagens novos (de fora da liga), use <a href="#/negociacoes/pedidos">Negociações → Pedidos ao admin</a>. Para subir o overall de alguém, clique em <b>⬆️ Pedir aumento</b>; para ele ganhar até ${MAX_ALT} posições extras (onde rende quase igual), em <b>➕ Posições</b>. Venda, multa e "não relacionado" você muda aqui mesmo. A posição só o admin muda; na escalação você pode improvisar qualquer um, mas fora das posições dele ele rende menos.</div>` : ''}
     ${d.players.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Destaques</th><th>Situação</th><th>Mercado</th><th></th></tr></thead>
       <tbody>${d.players.map((p) => `<tr>
-        <td>${isAdmin ? `<select data-pos="${p.id}" style="width:auto;padding:4px 6px">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : pos(p.position)}</td>
+        <td>${isAdmin ? `<select data-pos="${p.id}" style="width:auto;padding:4px 6px">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>${altTags(p)}` : posTags(p)}</td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap">${p.image_url ? `<img class="avatar" src="${esc(p.image_url)}" alt="" onerror="this.remove()">` : ''}<div><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</div></div></td>
         <td class="num">${ov(p.overall)}</td>
         <td>${topAttrs(p)}</td>
@@ -506,6 +534,7 @@ function renderSquad(body, d) {
         <td>${saleTags(p)}</td>
         <td style="text-align:right;white-space:nowrap">
           ${owner ? `<button class="btn sm" data-raise="${p.id}" title="Pedir ao admin para subir o overall">⬆️ Pedir aumento</button>` : ''}
+          ${owner && p.position !== 'GOL' ? `<button class="btn sm" data-alt="${p.id}" title="Pedir ao admin posições extras para esse jogador">➕ Posições</button>` : ''}
           ${mine ? `<button class="btn sm" data-edit="${p.id}">Gerenciar</button>` : ''}
           ${canBuy ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : ''}
           ${isAdmin && !mine ? `<button class="btn sm" data-edit="${p.id}">Admin</button>` : ''}
@@ -521,6 +550,24 @@ function renderSquad(body, d) {
   body.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editPlayerModal(d.players.find((p) => p.id === +b.dataset.edit)));
   body.querySelectorAll('[data-buy]').forEach((b) => b.onclick = () => offerModal(d.players.find((p) => p.id === +b.dataset.buy), d.team));
   body.querySelectorAll('[data-raise]').forEach((b) => b.onclick = () => raiseModal(d.players.find((p) => p.id === +b.dataset.raise)));
+  body.querySelectorAll('[data-alt]').forEach((b) => b.onclick = () => altModal(d.players.find((p) => p.id === +b.dataset.alt)));
+}
+
+// Pedido de posições extras: o dono marca até 2 e o admin aprova (pode mudar a escolha).
+function altModal(p) {
+  openModal(`<h2>➕ Posições extras</h2>
+    <div class="row" style="margin-bottom:12px">${posTags(p)} <b>${esc(p.name)}</b> <span class="spacer"></span>${ov(p.overall)}</div>
+    <form id="alf">
+      <label>Onde ${esc(p.name)} também pode jogar</label><div id="alPick"></div>
+      <div class="field" style="margin-top:12px"><label>Motivo / observação</label><input name="note" maxlength="300" placeholder="Ex.: na obra ele joga de ponta também"></div>
+      <p class="small muted">Desmarque todas para pedir que ele volte a jogar só de ${p.position}. O admin aprova (e pode mudar a escolha).</p>
+      <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Enviar pedido ao admin</button><button type="button" class="btn ghost" data-close>Cancelar</button></div>
+    </form>`);
+  const pk = altPicker(document.getElementById('alPick'), { primary: p.position, selected: altsOf(p) });
+  onSubmit(document.getElementById('alf'), async (d) => {
+    await api('/api/requests', { body: { type: 'posicoes', player_id: p.id, alt_positions: pk.get(), note: d.note } });
+    closeModal(); toast('Pedido enviado ao admin!'); await refreshMe();
+  });
 }
 
 // Pedido de aumento de overall: o dono escolhe o overall novo e vê como os atributos ficariam.
@@ -529,7 +576,7 @@ function raiseModal(p) {
   if (p.overall >= 99) { toast(`${p.name} já está no 99.`, true); return; }
   const base = p.attrs || suggestAttrs(p.position, p.overall);
   openModal(`<h2>⬆️ Aumento de overall</h2>
-    <div class="row" style="margin-bottom:12px">${pos(p.position)} <b>${esc(p.name)}</b> <span class="spacer"></span><span class="muted small">hoje</span> ${ov(p.overall)}</div>
+    <div class="row" style="margin-bottom:12px">${posTags(p)} <b>${esc(p.name)}</b> <span class="spacer"></span><span class="muted small">hoje</span> ${ov(p.overall)}</div>
     <form id="raf">
       <div class="fields"><div><label>Overall pedido</label><input name="new_overall" id="raTo" type="number" min="${p.overall + 1}" max="99" value="${Math.min(99, p.overall + 1)}" required></div>
       <div><label>Motivo / observação</label><input name="note" maxlength="300" placeholder="Ex.: craque da rodada, evolução na obra"></div></div>
@@ -557,8 +604,9 @@ async function editPlayerModal(p) {
       ${isAdmin ? `<div class="fields"><div><label>Nome</label><input name="name" value="${esc(p.name)}"></div><div><label>Obra / origem</label><input name="origin" value="${esc(p.origin || '')}"></div></div>
       <div class="fields" style="margin-top:12px">
       <div><label>Time</label><select name="team_id"><option value="">— Sem clube —</option>${teams.map((t) => `<option value="${t.id}" ${t.id === p.team_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div></div>` : ''}
-      <div class="fields" style="margin-top:12px"><div><label>Posição</label>${isAdmin ? `<select name="position" id="pfpos">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : `<div style="padding:8px 0">${pos(p.position)} <span class="small muted">só o admin muda</span></div>`}</div>
+      <div class="fields" style="margin-top:12px"><div><label>Posição</label>${isAdmin ? `<select name="position" id="pfpos">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select>` : `<div style="padding:8px 0">${posTags(p)} <span class="small muted">só o admin muda</span></div>`}</div>
       <div><label>Foto (URL, opcional)</label><input name="image_url" value="${esc(p.image_url || '')}" placeholder="https://..."></div></div>
+      ${isAdmin ? '<div style="margin-top:12px"><label>Posições extras</label><div id="pfalt"></div></div>' : ''}
       <div style="margin-top:14px"><label>Atributos${isAdmin ? ' (o overall é calculado por eles; digite um overall para ajustar todos de uma vez)' : ''}</label>
         <div id="pfattrs"></div><div id="pfnote" class="small muted" style="margin-top:6px"></div></div>
       <div style="margin:14px 0" class="stack">
@@ -575,14 +623,16 @@ async function editPlayerModal(p) {
   let editor = null;
   if (isAdmin) {
     editor = mountAttrEditor(document.getElementById('pfattrs'), { position: p.position, attrs: p.attrs || suggestAttrs(p.position, p.overall), fitInput: true });
-    posSel.onchange = () => editor.setPosition(posSel.value);
+    const alt = altPicker(document.getElementById('pfalt'), { primary: p.position, selected: altsOf(p) });
+    posSel.onchange = () => { editor.setPosition(posSel.value); alt.setPrimary(posSel.value); };
+    editor.alt = alt;
   } else {
     // dono: só vê os atributos (posição e atributos são do admin)
     document.getElementById('pfattrs').innerHTML = attrBars(p.attrs, p.position);
-    note.innerHTML = 'Só o admin altera posição e atributos. Para subir o overall, use o botão ⬆️ Pedir aumento no elenco. Na escalação dá para improvisar o jogador em outra posição, mas lá ele rende menos.';
+    note.innerHTML = 'Só o admin altera posição, posições extras e atributos. Para pedir, use ⬆️ Pedir aumento ou ➕ Posições no elenco. Na escalação dá para improvisar o jogador em outra posição, mas lá ele rende menos.';
   }
   onSubmit(document.getElementById('pf'), async (d) => {
-    if (editor) d.attrs = editor.get();
+    if (editor) { d.attrs = editor.get(); d.alt_positions = editor.alt.get(); }
     await api(`/api/players/${p.id}`, { method: 'PUT', body: d }); closeModal(); toast('Salvo!'); route();
   });
   const del = document.getElementById('delP');
@@ -594,7 +644,7 @@ async function offerModal(p, seller) {
   const mine = await api(`/api/teams/${state.myTeam.id}`);
   const free = !p.team_id;
   openModal(`<h2>Solicitar ${esc(p.name)}</h2>
-    <div class="row" style="margin-bottom:12px">${pos(p.position)} ${ov(p.overall)} ${seller ? teamChip(seller) : '<span class="tag">Sem clube</span>'}
+    <div class="row" style="margin-bottom:12px">${posTags(p)} ${ov(p.overall)} ${seller ? teamChip(seller) : '<span class="tag">Sem clube</span>'}
       ${saleTags(p)}</div>
     ${!free && p.asking_price != null ? `<div class="notice" style="margin-bottom:12px">💰 <b>Multa rescisória: ${esc(p.asking_price)} Resenhais.</b>
       Oferecendo esse valor, só em Resenhais (sem jogadores na troca), a proposta vai <b>direto pro admin</b>, sem precisar do aceite do dono.
@@ -711,7 +761,7 @@ routes.mercado = async (sub) => {
       ${list.map((p) => {
         const team = p.team_id ? { id: p.team_id, name: p.team_name, emoji: p.team_emoji, color1: p.team_color1, color2: p.team_color2, logo_v: p.team_logo_v } : null;
         const own = state.myTeam && p.team_id === state.myTeam.id;
-        return `<tr><td>${pos(p.position)}</td><td><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</td><td class="num">${ov(p.overall)}</td>
+        return `<tr><td>${posTags(p)}</td><td><button class="linkish" data-view="${p.id}" title="Ver atributos">${esc(p.name)}</button>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}</td><td class="num">${ov(p.overall)}</td>
         <td>${topAttrs(p)}</td>
         <td>${teamChip(team)}</td><td>${saleTags(p)}</td>
         <td style="text-align:right">${state.myTeam && !own && open ? `<button class="btn sm gold" data-buy="${p.id}">Solicitar</button>` : own ? '<span class="tag">seu</span>' : ''}</td></tr>`;
@@ -765,6 +815,7 @@ routes.negociacoes = async (sub) => {
         <div class="field"><label>Tipo</label><select name="type" id="rtype">
           <option value="novo_jogador">Cadastrar personagem(ns) no meu time</option>
           <option value="renovacao">Aumento de overall de um jogador</option>
+          <option value="posicoes">Posições extras de um jogador</option>
           <option value="outro">Outro pedido</option></select></div>
         <div id="rfields"></div>
         <button class="btn primary" type="submit">Enviar ao admin</button>
@@ -775,7 +826,7 @@ routes.negociacoes = async (sub) => {
         ${r.admin_note ? `<div class="small" style="color:var(--yellow)">Admin: ${esc(r.admin_note)}</div>` : ''}
         <div class="row small muted" style="margin-top:6px">${fmtDate(r.created_at)}<span class="spacer"></span>${r.status === 'pendente' ? `<button class="btn sm ghost" data-rc="${r.id}">Cancelar</button>` : ''}</div></div>`).join('') : '<div class="empty">Nenhum pedido.</div>'}</div></div>`;
     // pedido de personagem: a lista vira cartões com atributos sorteados, que o dono confere antes de enviar
-    let parsed = null, parsedLines = null, editors = [];
+    let parsed = null, parsedLines = null, editors = [], alts = [], altPk = null;
     const genAttrs = async () => {
       const lines = document.querySelector('#rf [name=lines]').value;
       parsed = await api('/api/players/parse', { body: { lines } });
@@ -784,27 +835,39 @@ routes.negociacoes = async (sub) => {
       box.innerHTML = `<div class="notice warn" style="margin:12px 0">⚠️ Os atributos definem o overall. Sorteie de novo ou ajuste como quiser,
         mas o <b>admin pode mexer nos atributos antes de aprovar</b>, e aí o overall pode mudar.</div>
         ${parsed.map((p, i) => `<div class="pcard"><div class="row" style="margin-bottom:8px">${pos(p.position)} <b>${esc(p.name)}</b>
-          ${p.origin ? `<span class="small muted">${esc(p.origin)}</span>` : ''}</div><div data-ped="${i}"></div></div>`).join('')}`;
+          ${p.origin ? `<span class="small muted">${esc(p.origin)}</span>` : ''}</div><div data-ped="${i}"></div>
+          <div style="margin-top:8px"><label>Posições extras (opcional)</label><div data-palt="${i}"></div></div></div>`).join('')}`;
       editors = parsed.map((p, i) => mountAttrEditor(box.querySelector(`[data-ped="${i}"]`), { position: p.position, attrs: p.attrs, target: p.requested }));
+      alts = parsed.map((p, i) => altPicker(box.querySelector(`[data-palt="${i}"]`), { primary: p.position, selected: p.alt_positions }));
     };
     const fields = () => {
       const type = document.getElementById('rtype').value;
-      parsed = null; editors = [];
+      parsed = null; editors = []; alts = []; altPk = null;
       document.getElementById('rfields').innerHTML = type === 'novo_jogador' ? `
         <div class="field"><label>Um personagem por linha: <code>Nome (POS) OVER [Obra]</code></label>
-        <textarea name="lines" placeholder="Theodore (MEI) 96 [Alvin e os Esquilos]\nSuperman Leiteiro (PE) 95\nGojo (ATA) 94 [Jujutsu Kaisen]"></textarea></div>
+        <textarea name="lines" placeholder="Theodore (MEI) 96 [Alvin e os Esquilos]\nSuperman Leiteiro (PE/PD) 95\nGojo (ATA/PE/MEI) 94 [Jujutsu Kaisen]"></textarea></div>
         <button type="button" class="btn" id="rgen">🎲 Gerar atributos</button>
         <div id="rplayers"></div>
         <div class="field" style="margin-top:12px"><label>Observação (ex.: pick 1 da LR9, contratação de fora)</label><input name="note" maxlength="300"></div>
-        <p class="small muted">Posições: ${POSITIONS.join(', ')}. Cada personagem ganha atributos (chute, passe, marcação, catar…) sorteados para o overall pedido.</p>`
+        <p class="small muted">Posições: ${POSITIONS.join(', ')}. Para até ${MAX_ALT} posições extras, separe com barra: <code>(ATA/PE/MEI)</code>. Cada personagem ganha atributos (chute, passe, marcação, catar…) sorteados para o overall pedido.</p>`
         : type === 'renovacao' ? `
         <div class="fields"><div><label>Jogador</label><select name="player_id">${team.players.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.overall})</option>`).join('')}</select></div>
         <div><label>Overall pedido</label><input name="new_overall" type="number" min="1" max="99" value="96"></div></div>
         <p class="small muted">Se aprovado, os atributos principais da posição sobem junto até chegar no overall novo.</p>
         <div class="field" style="margin-top:12px"><label>Observação</label><input name="note" maxlength="300"></div>`
+        : type === 'posicoes' ? `
+        <div class="field"><label>Jogador</label><select name="player_id" id="rapl">${team.players.filter((p) => p.position !== 'GOL').map((p) => `<option value="${p.id}">${esc(p.name)} (${p.position}${altsOf(p).length ? '/' + altsOf(p).join('/') : ''})</option>`).join('')}</select></div>
+        <div class="field"><label>Posições extras</label><div id="rapk"></div></div>
+        <div class="field" style="margin-top:12px"><label>Observação</label><input name="note" maxlength="300"></div>`
         : `<div class="field"><label>Descreva o pedido</label><textarea name="note" style="font-family:inherit"></textarea></div>`;
     };
-    document.getElementById('rtype').onchange = fields; fields();
+    const mountAltReq = () => {
+      const sel = document.getElementById('rapl');
+      if (!sel) return;
+      const pick = () => { const p = team.players.find((x) => x.id === +sel.value); const box = document.getElementById('rapk'); box.replaceWith(box.cloneNode(false)); altPk = p ? altPicker(document.getElementById('rapk'), { primary: p.position, selected: altsOf(p) }) : null; };
+      sel.onchange = pick; pick();
+    };
+    document.getElementById('rtype').onchange = () => { fields(); mountAltReq(); }; fields(); mountAltReq();
     document.getElementById('rfields').addEventListener('click', (e) => {
       if (e.target.id === 'rgen') genAttrs().catch((err) => toast(err.message, true));
     });
@@ -812,8 +875,9 @@ routes.negociacoes = async (sub) => {
       if (d.type === 'novo_jogador') {
         // sem conferir os atributos (ou a lista mudou depois): gera primeiro e pede pra conferir
         if (!parsed || parsedLines !== d.lines) { await genAttrs(); toast('Confira os atributos e clique em "Enviar ao admin" de novo.'); return; }
-        d = { type: d.type, note: d.note, players: parsed.map((p, i) => ({ name: p.name, position: p.position, origin: p.origin, attrs: editors[i].get() })) };
+        d = { type: d.type, note: d.note, players: parsed.map((p, i) => ({ name: p.name, position: p.position, alt_positions: alts[i].get(), origin: p.origin, attrs: editors[i].get() })) };
       }
+      if (d.type === 'posicoes') d.alt_positions = altPk ? altPk.get() : [];
       await api('/api/requests', { body: d }); toast('Pedido enviado ao admin!'); route();
     });
     nb.querySelectorAll('[data-rc]').forEach((b) => b.onclick = () => act(() => api(`/api/requests/${b.dataset.rc}/cancel`, { method: 'POST' }), 'Pedido cancelado'));
@@ -825,8 +889,9 @@ routes.negociacoes = async (sub) => {
 
 function requestSummary(r) {
   const p = r.payload || {};
-  if (r.type === 'novo_jogador') return (p.players || []).map((x) => `${esc(x.name)} (${x.position} ${x.overall})`).join(', ') + (p.note ? ` — ${esc(p.note)}` : '');
+  if (r.type === 'novo_jogador') return (p.players || []).map((x) => `${esc(x.name)} (${[x.position, ...altsOf(x)].join('/')} ${x.overall})`).join(', ') + (p.note ? ` — ${esc(p.note)}` : '');
   if (r.type === 'renovacao') return `${esc(p.player_name)}: ${p.from} → ${p.to}${p.note ? ` — ${esc(p.note)}` : ''}`;
+  if (r.type === 'posicoes') { const l = (a) => (a && a.length ? a.join(', ') : 'nenhuma'); return `${esc(p.player_name)} (${esc(p.position)}): extras ${l(p.from)} → <b>${l(p.to)}</b>${p.note ? ` — ${esc(p.note)}` : ''}`; }
   if (r.type === 'assumir_time') return `Assumir ${esc(p.team)}${p.message ? ` — “${esc(p.message)}”` : ''}`;
   if (r.type === 'criar_time') return `Fundar ${esc(p.name)}`;
   return esc(p.note || '');
@@ -1651,8 +1716,10 @@ const adminViews = {
           <div class="fields"><div><label>Nome</label><input data-f="name" value="${esc(p.name)}"></div>
           <div><label>Posição</label><select data-f="position">${POSITIONS.map((x) => `<option ${x === p.position ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
           <div><label>Obra</label><input data-f="origin" value="${esc(p.origin || '')}"></div></div>
+          <div style="margin:8px 0"><label>Posições extras</label><div data-alt-ed></div></div>
           <div data-ae></div></div>`).join('')}
           <div class="small muted" style="margin-top:6px">Ajuste os atributos (ou digite o overall) antes de aprovar. O overall final sai dos atributos.</div></div>` : ''}
+        ${r.type === 'posicoes' ? `<div style="margin-top:8px"><label>Posições extras que ele vai ganhar</label><div data-rpos="${r.id}"></div></div>` : ''}
         ${r.type === 'renovacao' ? `<div class="row" style="margin-top:8px"><label style="margin:0">Overall final</label><input type="number" data-ov="${r.id}" value="${r.payload.to}" style="width:90px"></div>` : ''}
         <div class="row" style="margin-top:8px"><button class="btn sm primary" data-rok="${r.id}">${r.type === 'outro' ? 'Marcar como resolvido' : 'Aprovar'}</button><button class="btn sm danger" data-rno="${r.id}">Recusar</button></div></div>`).join('') : '<div class="empty">Nenhum pedido pendente.</div>'}</div>
       <div class="card"><h3>Histórico recente</h3>${d.history.map((r) => `<div class="small" style="padding:5px 0;border-bottom:1px solid var(--line)">${statusTag(r.status)} ${esc(REQ_LABEL[r.type] || r.type)} — ${esc(r.team?.name || '')}: ${requestSummary(r)}</div>`).join('') || '<p class="muted small">Vazio.</p>'}</div>
@@ -1665,16 +1732,23 @@ const adminViews = {
       const [rid, i] = card.dataset.np.split(':');
       const p = d.requests.find((r) => String(r.id) === rid).payload.players[+i];
       const ed = mountAttrEditor(card.querySelector('[data-ae]'), { position: p.position, attrs: p.attrs || suggestAttrs(p.position, p.overall), target: p.overall, fitInput: true });
-      card.querySelector('[data-f=position]').onchange = (e) => ed.setPosition(e.target.value);
-      (npEditors[rid] ||= []).push({ card, ed });
+      const alt = altPicker(card.querySelector('[data-alt-ed]'), { primary: p.position, selected: p.alt_positions });
+      card.querySelector('[data-f=position]').onchange = (e) => { ed.setPosition(e.target.value); alt.setPrimary(e.target.value); };
+      (npEditors[rid] ||= []).push({ card, ed, alt });
+    });
+    const posEditors = {};
+    el.querySelectorAll('[data-rpos]').forEach((box) => {
+      const r = d.requests.find((x) => String(x.id) === box.dataset.rpos);
+      posEditors[r.id] = altPicker(box, { primary: r.payload.position, selected: r.payload.to });
     });
     el.querySelectorAll('[data-rok]').forEach((b) => b.onclick = () => {
       const id = b.dataset.rok; const o = el.querySelector(`[data-ov="${id}"]`);
-      const players = npEditors[id]?.map(({ card, ed }) => ({
+      const players = npEditors[id]?.map(({ card, ed, alt }) => ({
         name: card.querySelector('[data-f=name]').value, position: card.querySelector('[data-f=position]').value,
-        origin: card.querySelector('[data-f=origin]').value, attrs: ed.get(),
+        alt_positions: alt.get(), origin: card.querySelector('[data-f=origin]').value, attrs: ed.get(),
       }));
-      act(() => api(`/api/admin/requests/${id}/approve`, { body: { ...(players ? { players } : {}), ...(o ? { overall: o.value } : {}) } }), 'Aprovado!');
+      const pe = posEditors[id];
+      act(() => api(`/api/admin/requests/${id}/approve`, { body: { ...(players ? { players } : {}), ...(o ? { overall: o.value } : {}), ...(pe ? { alt_positions: pe.get() } : {}) } }), 'Aprovado!');
     });
     el.querySelectorAll('[data-rno]').forEach((b) => b.onclick = () => { const note = prompt('Motivo (opcional)'); if (note !== null) act(() => api(`/api/admin/requests/${b.dataset.rno}/reject`, { body: { note } }), 'Recusado'); });
   },
@@ -1747,7 +1821,7 @@ const adminViews = {
       if (f.q && !norm(p.name + ' ' + (p.origin || '')).includes(norm(f.q))) return false;
       if (f.team === 'livre' && p.team_id) return false;
       if (f.team && f.team !== 'livre' && String(p.team_id) !== f.team) return false;
-      if (f.pos && p.position !== f.pos) return false;
+      if (f.pos && p.position !== f.pos && !altsOf(p).includes(f.pos)) return false;
       if (f.problems && p.team_id && !isDup(p)) return false;
       return true;
     }).sort((a, b) => (a.team_name || '').localeCompare(b.team_name || '') || POSITIONS.indexOf(a.position) - POSITIONS.indexOf(b.position) || b.overall - a.overall);
@@ -1781,7 +1855,7 @@ const adminViews = {
         </div>
         <label class="check" style="margin-bottom:12px"><input type="checkbox" id="pprob" ${f.problems ? 'checked' : ''}> Só com problema (sem clube ou nome duplicado)</label>
         ${visible.length ? `<div class="table-wrap"><table><thead><tr><th>Pos</th><th>Personagem</th><th class="num">OVR</th><th>Clube</th><th>Alertas</th><th></th></tr></thead><tbody>
-          ${visible.map((p) => `<tr><td>${pos(p.position)}</td><td><b>${esc(p.name)}</b>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}<div>${topAttrs(p)}</div></td><td class="num">${ov(p.overall)}</td>
+          ${visible.map((p) => `<tr><td>${posTags(p)}</td><td><b>${esc(p.name)}</b>${p.origin ? `<div class="small muted">${esc(p.origin)}</div>` : ''}<div>${topAttrs(p)}</div></td><td class="num">${ov(p.overall)}</td>
             <td><select data-pt="${p.id}" style="min-width:150px">${teamOpts(p.team_id)}</select></td>
             <td>${!p.team_id ? '<span class="tag warn">Sem clube</span> ' : ''}${isDup(p) ? '<span class="tag bad">Duplicado</span> ' : ''}${p.unlisted ? '<span class="tag">Não relac.</span> ' : ''}${saleTags(p)}</td>
             <td style="text-align:right"><button class="btn sm" data-pe="${p.id}">Editar</button></td></tr>`).join('')}

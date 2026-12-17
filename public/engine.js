@@ -33,9 +33,11 @@
   const GROUP = { GOL: 'G', ZAG: 'D', LD: 'D', LE: 'D', VOL: 'M', MC: 'M', MEI: 'M', MD: 'M', ME: 'M', PD: 'A', PE: 'A', ATA: 'A' };
   const NEAR = { LD: ['ZAG', 'MD', 'VOL'], LE: ['ZAG', 'ME', 'VOL'], ZAG: ['LD', 'LE', 'VOL'], VOL: ['MC', 'ZAG'], MC: ['VOL', 'MEI'], MEI: ['MC', 'ATA', 'PD', 'PE'],
     MD: ['PD', 'LD', 'MC'], ME: ['PE', 'LE', 'MC'], PD: ['PE', 'MD', 'ATA', 'MEI'], PE: ['PD', 'ME', 'ATA', 'MEI'], ATA: ['PD', 'PE', 'MEI'] };
+  const ALT_LOSS = 0.5; // nas posições extras o jogador rende quase como na de origem
   // overall efetivo do jogador numa função do campo
   function effective(p, slotPos) {
     if (!slotPos || p.position === slotPos) return p.overall;
+    if (Array.isArray(p.alt_positions) && p.alt_positions.includes(slotPos)) return p.overall - ALT_LOSS; // posição extra
     if (slotPos === 'GOL') return p.overall - 24;          // linha no gol: o "sem goleiro"
     if (p.position === 'GOL') return p.overall - 16;       // goleiro na linha
     if ((NEAR[slotPos] || []).includes(p.position)) return p.overall - 1.5;

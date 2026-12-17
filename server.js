@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { db, init, getSetting, setSetting, addNews } = require('./db');
-const { FORMATIONS, POSITIONS, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs } = require('./public/shared.js');
+const { FORMATIONS, POSITIONS, overallFrom, fitAttrs, suggestAttrs, normalizeAttrs, cleanAltPositions } = require('./public/shared.js');
 const { parseResults, parseEvents, norm } = require('./results-parser');
 const Engine = require('./public/engine.js');
 
@@ -136,8 +136,16 @@ function normOverall(o) {
 function parsePlayerLines(text) {
   const out = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.replace(/^\s*(pick\s*)?\d{1,2}\s*[º°:.)-]\s*/i, '').trim();
+    let line = raw.replace(/^\s*(pick\s*)?\d{1,2}\s*[º°:.)-]\s*/i, '').trim();
     if (!line) continue;
+    // "(ATA/PE/MEI)": a primeira é a posição, as outras são extras
+    const group = line.match(/\(\s*((?:GOL|ZAG|LD|LE|VOL|MC|MEI|ME|MD|PD|PE|ATA)(?:\s*[/,]\s*(?:GOL|ZAG|LD|LE|VOL|MC|MEI|ME|MD|PD|PE|ATA))+)\s*\)/i);
+    let alts = [];
+    if (group) {
+      const [first, ...rest] = group[1].split(/\s*[/,]\s*/);
+      alts = rest;
+      line = line.replace(group[0], ` (${first}) `).trim();
+    }
     const pos = line.match(/\b(GOL|ZAG|LD|LE|VOL|MC|MEI|ME|MD|PD|PE|ATA)\b/i);
     const ovs = [...line.matchAll(/\b(\d{2})\b/g)].map((m) => +m[1]).filter((n) => n >= 40 && n <= 99);
     if (!pos || !ovs.length) fail(400, `Não entendi a linha: "${raw}". Formato: Nome (POS) OVER [- Obra]`);
@@ -148,7 +156,7 @@ function parsePlayerLines(text) {
     name = name.replace(pos[0], '').replace(String(ovs[ovs.length - 1]), '')
       .replace(/\bover(all)?\b/ig, '').replace(/[()\-:–,]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!name) fail(400, `Faltou o nome na linha: "${raw}"`);
-    out.push({ name: name.slice(0, 80), position: pos[1].toUpperCase(), overall: ovs[ovs.length - 1], origin });
+    out.push({ name: name.slice(0, 80), position: pos[1].toUpperCase(), alt_positions: alts, overall: ovs[ovs.length - 1], origin });
   }
   if (!out.length) fail(400, 'Nenhum jogador informado.');
   return out;
@@ -163,7 +171,7 @@ function cleanNewPlayer(p) {
   const attrs = p.attrs && typeof p.attrs === 'object'
     ? normalizeAttrs(p.attrs, suggestAttrs(position, normOverall(p.overall ?? 90)))
     : suggestAttrs(position, normOverall(p.overall));
-  return { name, position, origin: str(p.origin, 80) || null, attrs, overall: overallFrom(attrs, position) };
+  return { name, position, alt_positions: cleanAltPositions(p.alt_positions, position), origin: str(p.origin, 80) || null, attrs, overall: overallFrom(attrs, position) };
 }
 function newPlayersFrom(body, fallback) {
   if (Array.isArray(body.players) && body.players.length) {
@@ -174,8 +182,8 @@ function newPlayersFrom(body, fallback) {
   if (fallback) return fallback.map(cleanNewPlayer);
   fail(400, 'Nenhum jogador informado.');
 }
-const insertPlayer = (p, teamId) => db.prepare('INSERT INTO players (name, origin, position, overall, attrs, team_id) VALUES (?,?,?,?,?::jsonb,?)')
-  .run(p.name, p.origin, p.position, p.overall, JSON.stringify(p.attrs), teamId);
+const insertPlayer = (p, teamId) => db.prepare('INSERT INTO players (name, origin, position, alt_positions, overall, attrs, team_id) VALUES (?,?,?,?::jsonb,?,?::jsonb,?)')
+  .run(p.name, p.origin, p.position, JSON.stringify(p.alt_positions || []), p.overall, JSON.stringify(p.attrs), teamId);
 
 // ---------- classificação ----------
 async function standings(season) {
@@ -241,7 +249,7 @@ async function buildSquad(teamId) {
   const t = await getTeam(teamId);
   const formation = FORMATIONS[t.formation] ? t.formation : '4-3-3';
   const slots = FORMATIONS[formation];
-  const all = await db.prepare('SELECT id, name, position, overall, attrs, unlisted, unavailable FROM players WHERE team_id = ?').all(teamId);
+  const all = await db.prepare('SELECT id, name, position, alt_positions, overall, attrs, unlisted, unavailable FROM players WHERE team_id = ?').all(teamId);
   const avail = all.filter((p) => !p.unlisted && !p.unavailable);
   const byId = new Map(avail.map((p) => [p.id, p]));
   const lineup = json(t.lineup, []);
@@ -255,7 +263,8 @@ async function buildSquad(teamId) {
   slots.forEach((s, i) => {
     if (starters[i]) return;
     const pool = avail.filter((p) => !used.has(p.id)).sort((a, b) => b.overall - a.overall);
-    const p = pool.find((x) => x.position === s.pos) || (s.pos !== 'GOL' && pool.find((x) => GROUP[x.position] === GROUP[s.pos]))
+    const p = pool.find((x) => x.position === s.pos) || pool.find((x) => (x.alt_positions || []).includes(s.pos))
+      || (s.pos !== 'GOL' && pool.find((x) => GROUP[x.position] === GROUP[s.pos]))
       || (s.pos !== 'GOL' ? pool.find((x) => x.position !== 'GOL') : null) || pool[0];
     if (p) { used.add(p.id); starters[i] = { ...p, slotPos: s.pos }; }
   });
@@ -492,7 +501,7 @@ app.get('/api/players', wrap((req) => {
   const where = ["(t.status = 'aprovado' OR p.team_id IS NULL)"];
   const args = [];
   if (req.query.q) { where.push('(p.name ILIKE ? OR p.origin ILIKE ?)'); args.push(`%${req.query.q}%`, `%${req.query.q}%`); }
-  if (req.query.pos) { where.push('p.position = ?'); args.push(String(req.query.pos)); }
+  if (req.query.pos) { where.push('(p.position = ? OR p.alt_positions @> jsonb_build_array(?::text))'); args.push(String(req.query.pos), String(req.query.pos)); }
   if (req.query.team === 'livre') where.push('p.team_id IS NULL');
   else if (req.query.team) { where.push('p.team_id = ?'); args.push(int(req.query.team)); }
   if (req.query.for_sale) where.push('p.for_sale = 1');
@@ -642,6 +651,8 @@ app.put('/api/players/:id', wrap(async (req) => {
     image_url: b.image_url !== undefined ? (str(b.image_url, 400) || null) : p.image_url,
     name: p.name, origin: p.origin, overall: p.overall, attrs: p.attrs,
   };
+  // posições extras também são do admin (o dono pede pelo elenco)
+  upd.alt_positions = cleanAltPositions(u.is_admin && b.alt_positions !== undefined ? b.alt_positions : p.alt_positions, upd.position);
   // Overall = atributos ponderados pela posição. Só é recalculado quando algo que pesa nele muda.
   let attrs = p.attrs || suggestAttrs(p.position, p.overall);
   let recalc = upd.position !== p.position;
@@ -661,15 +672,15 @@ app.put('/api/players/:id', wrap(async (req) => {
   await db.transaction(async () => {
     if (t && upd.asking_price != null && upd.asking_price !== p.asking_price && !(upd.for_sale && !p.for_sale)) await addNews('mercado', `${t.emoji} ${t.name} fixou a multa rescisória de ${p.name} (${upd.overall}) em R$ ${upd.asking_price}.`);
     if (upd.for_sale && !p.for_sale && t) await addNews('mercado', `${t.emoji} ${t.name} colocou ${p.name} (${upd.overall}) à venda${upd.asking_price != null ? ` por R$ ${upd.asking_price}` : ''}.`);
-    await db.prepare(`UPDATE players SET position=?, unlisted=?, for_sale=?, asking_price=?, image_url=?, name=?, origin=?, overall=?, attrs=?::jsonb WHERE id=?`)
-      .run(upd.position, upd.unlisted, upd.for_sale, upd.asking_price, upd.image_url, upd.name, upd.origin, upd.overall, upd.attrs ? JSON.stringify(upd.attrs) : null, p.id);
+    await db.prepare(`UPDATE players SET position=?, alt_positions=?::jsonb, unlisted=?, for_sale=?, asking_price=?, image_url=?, name=?, origin=?, overall=?, attrs=?::jsonb WHERE id=?`)
+      .run(upd.position, JSON.stringify(upd.alt_positions), upd.unlisted, upd.for_sale, upd.asking_price, upd.image_url, upd.name, upd.origin, upd.overall, upd.attrs ? JSON.stringify(upd.attrs) : null, p.id);
     if (upd.unlisted && p.team_id) await removeFromLineup(p.team_id, p.id);
     if (to !== undefined && to !== p.team_id) await movePlayer(p.id, to);
   })();
 }));
 
 // ---------- solicitações à administração ----------
-const REQ_TYPES = ['novo_jogador', 'renovacao', 'outro'];
+const REQ_TYPES = ['novo_jogador', 'renovacao', 'posicoes', 'outro'];
 app.post('/api/requests', wrap(async (req) => {
   const u = needUser(req);
   const t = await needMyTeam(req);
@@ -687,6 +698,16 @@ app.post('/api/requests', wrap(async (req) => {
     const dup = await db.prepare("SELECT 1 FROM admin_requests WHERE type = 'renovacao' AND status = 'pendente' AND team_id = ? AND (payload::jsonb->>'player_id')::int = ?").get(t.id, p.id);
     if (dup) fail(400, `Já existe um pedido de aumento pendente para ${p.name}.`);
     payload = { player_id: p.id, player_name: p.name, position: p.position, from: p.overall, to, note: str(req.body.note, 300) };
+  } else if (type === 'posicoes') {
+    const p = await getPlayer(int(req.body.player_id));
+    if (!p || p.team_id !== t.id) fail(400, 'Escolha um jogador do seu time.');
+    if (p.position === 'GOL') fail(400, 'Goleiro não tem posição extra.');
+    const from = cleanAltPositions(p.alt_positions, p.position);
+    const to = cleanAltPositions(req.body.alt_positions, p.position);
+    if (from.join() === to.join()) fail(400, `${p.name} já joga nessas posições.`);
+    const dup = await db.prepare("SELECT 1 FROM admin_requests WHERE type = 'posicoes' AND status = 'pendente' AND team_id = ? AND (payload::jsonb->>'player_id')::int = ?").get(t.id, p.id);
+    if (dup) fail(400, `Já existe um pedido de posições pendente para ${p.name}.`);
+    payload = { player_id: p.id, player_name: p.name, position: p.position, from, to, note: str(req.body.note, 300) };
   } else {
     const text = str(req.body.note, 600);
     if (!text) fail(400, 'Escreva sua solicitação.');
@@ -887,6 +908,14 @@ app.post('/api/admin/requests/:id/:action', wrap(async (req) => {
       const final = overallFrom(attrs, p.position);
       await db.prepare('UPDATE players SET overall = ?, attrs = ?::jsonb WHERE id = ?').run(final, JSON.stringify(attrs), p.id);
       await addNews('contratacao', `${t.emoji} ${p.name} (${t.name}) sobe de overall: ${p.overall} → ${final}.`);
+    } else if (r.type === 'posicoes') {
+      const p = await getPlayer(payload.player_id);
+      if (!p || p.team_id !== r.team_id) fail(400, 'Jogador não está mais no time.');
+      // o admin pode mudar a escolha antes de aprovar
+      const alts = cleanAltPositions(req.body.alt_positions !== undefined ? req.body.alt_positions : payload.to, p.position);
+      await db.prepare('UPDATE players SET alt_positions = ?::jsonb WHERE id = ?').run(JSON.stringify(alts), p.id);
+      await addNews('info', alts.length ? `${t.emoji} ${p.name} (${t.name}, ${p.position}) agora também joga de ${alts.join(' e ')}.`
+        : `${t.emoji} ${p.name} (${t.name}) volta a jogar só de ${p.position}.`);
     }
     await done('aprovada');
   })();
